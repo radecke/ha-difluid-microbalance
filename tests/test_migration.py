@@ -543,3 +543,35 @@ async def test_failing_resource_delete_only_warns(
         await _setup(hass, entry)
     assert entry.state.name == "LOADED"
     assert "Could not remove the old Lovelace resource" in caplog.text
+
+
+async def test_repair_name_and_diagnostics_title_without_address(
+    hass: HomeAssistant, hass_storage: dict[str, Any], no_ble, lovelace, clock
+) -> None:
+    """A manual setup without a name: the entry's title is the BLE address.
+    Neither the repair that points to Coffee Assistant nor the diagnostics
+    may show it (successor of b9's test of the same name, which covered the
+    stop-switch repair that moved to Coffee Assistant)."""
+    from custom_components.difluid_scale.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"address": ADDR},
+        title=ADDR,
+        unique_id=ADDR,
+        version=1,
+        minor_version=5,
+        options=copy.deepcopy(B9_OPTIONS),
+    )
+    _prepare(hass, hass_storage, entry, _b9_stores(entry.entry_id))
+    await _setup(hass, entry)
+    assert entry.state.name == "LOADED"
+    issue = _issue(hass, entry)
+    assert issue is not None
+    assert issue.translation_placeholders == {"name": "DiFluid Microbalance"}
+    assert ADDR not in json.dumps(issue.translation_placeholders)
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["entry"]["title"] == "**REDACTED**"
+    assert ADDR not in json.dumps(diag)

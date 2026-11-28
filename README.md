@@ -10,7 +10,7 @@
 A Home Assistant custom integration for the **DiFluid Microbalance** coffee scale over Bluetooth Low Energy.
 
 - **Live scale:** weight, flow rate, brew timer and battery; tare and timer control from Home Assistant; the scale's settings (weight unit, auto timer start and stop); an event for the buttons on the scale.
-- **Scale interface for Coffee Assistant:** the integration offers every weight frame, the scale's timer and the commands tare and stop timer to [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant) (a separate integration, 1.0.0 or newer), which turns them into brew recording, auto-stop, pump profiles, beans and recipes. Without Coffee Assistant the scale works as before.
+- **Scale interface for Coffee Assistant:** the integration offers every weight frame, the scale's timer and the commands tare (used by the station's Tare button) and stop timer to [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant) (a separate integration, 1.0.0 or newer), which turns them into brew recording, auto-stop, pump profiles, beans and recipes. Without Coffee Assistant the scale works as before.
 - **Diagnostics** download.
 
 Tested with model `DFT-S101`, firmware `V320` and `V326`.
@@ -73,7 +73,7 @@ Entity IDs in the examples assume a scale named "Microbalance", e.g. `sensor.mic
 
 ## Using it with Coffee Assistant
 
-Install [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant) and add a **coffee station**; choose this scale as the station's *Scale integration*. The station then receives every weight frame, the scale's timer and its state, and can tare the scale and stop its timer. DiFluid and Coffee Assistant do not import each other: if Coffee Assistant is not installed, DiFluid runs unchanged.
+Install [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant) and add a **coffee station**; choose this scale as the station's *Scale integration*. The station then receives every weight frame, the scale's timer and its state, and can tare the scale (the station's **Tare** button) and stop its timer. DiFluid and Coffee Assistant do not import each other: if Coffee Assistant is not installed, DiFluid runs unchanged.
 
 The scale interface is described in Coffee Assistant's [scale interface documentation](https://github.com/radecke/ha-coffee-assistant/blob/main/docs/scale_provider.md) (for developers of other scale integrations). This integration implements it with these capabilities: timer count, timer state, tare, flow, and whether the scale's *Auto timer stop* setting is on.
 

@@ -7,14 +7,13 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
-from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import DifluidConfigEntry, DifluidCoordinator
-from .entity import DifluidEntity, DifluidStopEntity, DifluidThrottleEntity
+from .entity import DifluidEntity
 from .protocol import (
     CMD_TARE,
     CMD_TIMER_START,
@@ -112,19 +111,6 @@ BUTTONS: tuple[DifluidButtonEntityDescription, ...] = (
     ),
 )
 
-RESET_STOP_LEARNING = ButtonEntityDescription(
-    key="reset_stop_learning",
-    translation_key="reset_stop_learning",
-    entity_category=EntityCategory.CONFIG,
-)
-
-RESET_THROTTLE_LEARNING = ButtonEntityDescription(
-    key="reset_throttle_learning",
-    translation_key="reset_throttle_learning",
-    entity_category=EntityCategory.CONFIG,
-)
-
-
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: DifluidConfigEntry,
@@ -133,12 +119,6 @@ async def async_setup_entry(
     """Set up buttons."""
     coordinator = entry.runtime_data
     async_add_entities(DifluidButton(coordinator, desc) for desc in BUTTONS)
-    async_add_entities(
-        [
-            DifluidResetStopButton(coordinator, RESET_STOP_LEARNING),
-            DifluidResetThrottleButton(coordinator, RESET_THROTTLE_LEARNING),
-        ]
-    )
 
 
 class DifluidButton(DifluidEntity, ButtonEntity):
@@ -149,20 +129,3 @@ class DifluidButton(DifluidEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Run the action; raises HomeAssistantError when not connected."""
         await self.entity_description.press_fn(self.coordinator)
-
-
-class DifluidResetStopButton(DifluidStopEntity, ButtonEntity):
-    """Forgets the learned stop model (back to the prior)."""
-
-    async def async_press(self) -> None:
-        """Reset; works while the scale is off."""
-        self.coordinator.autostop.async_reset()
-
-
-class DifluidResetThrottleButton(DifluidThrottleEntity, ButtonEntity):
-    """Forgets the learned pump power model and the learned prediction
-    exponent (back to their start values)."""
-
-    async def async_press(self) -> None:
-        """Reset; works while the scale is off."""
-        self.coordinator.autostop.throttle.async_reset()

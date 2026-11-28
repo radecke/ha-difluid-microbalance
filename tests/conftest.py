@@ -1,7 +1,4 @@
-"""Fixtures for the Home Assistant tests (pytest-homeassistant-custom-component).
-
-``tests/test_brew.py`` needs none of this and also runs with plain python3.
-"""
+"""Fixtures for the Home Assistant tests (pytest-homeassistant-custom-component)."""
 
 from __future__ import annotations
 
@@ -15,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # Home Assistant test helpers: ``pytest-homeassistant-custom-component`` up to
 # HA 2026.10, ``pytest-homeassistant`` from 2026.11. Install only ONE of them
 # per venv (they register overlapping plugins).
-try:  # plain ``python3 tests/test_brew.py`` never imports this file
+try:
     import pytest_homeassistant_custom_component  # noqa: F401
 except ImportError:  # pragma: no cover
     try:
@@ -35,13 +32,8 @@ else:
     HAS_HA = True
 
 
-
 def pytest_configure(config: pytest.Config) -> None:
-    """Fail loudly without a test package (the HA tests would only be skipped).
-
-    ``python3 tests/test_brew.py`` and ``tests/test_stop_model.py`` run
-    without Home Assistant and without pytest.
-    """
+    """Fail loudly without a test package (the HA tests would only be skipped)."""
     if not HAS_HA:
         raise pytest.UsageError(
             "No Home Assistant test package installed: install "
@@ -68,19 +60,6 @@ class Clock:
         return self.t
 
 
-class SwitchClock:
-    """Replaces ``time`` in the auto-stop (stop switch latency measurement).
-
-    A fake plug advances ``t`` by its latency before it reports ``off``.
-    """
-
-    def __init__(self) -> None:
-        self.t = 1000.0
-
-    def monotonic(self) -> float:
-        return self.t
-
-
 if HAS_HA:
     from collections.abc import Generator
     from unittest.mock import patch
@@ -97,15 +76,6 @@ if HAS_HA:
         """Load custom_components/ in every HA test."""
         yield
 
-    from custom_components.difluid_scale import autostop as autostop_mod
-
-    @pytest.fixture(autouse=True)
-    def switch_clock() -> Generator[SwitchClock]:
-        """Controlled monotonic clock for the switch latency measurement."""
-        c = SwitchClock()
-        with patch.object(autostop_mod, "time", c):
-            yield c
-
     @pytest.fixture
     def clock() -> Generator[Clock]:
         """Controlled clock for the coordinator (epoch seconds)."""
@@ -115,7 +85,7 @@ if HAS_HA:
 
     @pytest.fixture
     async def lovelace(hass: HomeAssistant) -> None:
-        """Lovelace in storage mode (the card resource is registered)."""
+        """Lovelace in storage mode (resources can be registered/removed)."""
         assert await async_setup_component(hass, "lovelace", {})
 
     @pytest.fixture

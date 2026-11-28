@@ -24,27 +24,20 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_call_later, async_track_time_interval
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from .autostop import AutoStop
-from .brew import BrewResult, BrewTracker
-from .brews import BrewHistory, brew_config_from_options, brew_summary
 from .const import (
     ADVERTISEMENT_MAX_AGE,
-    BREW_TICK_INTERVAL,
     CHAR_UUID,
     CONNECT_RETRIES,
     CONNECT_RETRY_DELAY,
     DOMAIN,
-    READY_TIMEOUT_SECONDS,
     SETUP_COMMAND_GAP,
     SETUP_DELAY,
-    SIGNAL_LIVE,
     STATUS_POLL_INTERVAL,
 )
-from .live import LIVE_IDLE, LiveBrew, end_message, ready_message
+from .provider import DifluidScaleProvider
 from .protocol import (
     CMD_AUTO_SEND_ON,
     CMD_GET_FIRMWARE,
@@ -94,7 +87,8 @@ INFO_SERIAL = "serial"
 INFO_MODEL = "model"
 INFO_FIRMWARE = "firmware"
 
-# Device states that tell the brew tracker the timer runs / does not run.
+# Device states that tell a consumer (``on_timer_state``) the timer runs /
+# does not run.
 # Others (e.g. taring) say nothing about the timer and are ignored.
 _TIMER_RUNNING_STATES = {DeviceState.TIMING}
 _TIMER_STOPPED_STATES = {
@@ -105,20 +99,14 @@ _TIMER_STOPPED_STATES = {
     DeviceState.AUTO_STOP_TIMING_TRIGGER,
     DeviceState.TIMER_READY,
 }
-# Stopped states in which the timer is back at 0 (a paused brew can no
-# longer be continued).
+# Stopped states in which the timer is back at 0 (a paused timer cannot be
+# continued).
 _TIMER_RESET_STATES = {DeviceState.IDLE, DeviceState.TIMER_READY}
 
 type KeyEventListener = Callable[[str], None]
 
-type ReadyListener = Callable[[], None]
-
 type DifluidConfigEntry = ConfigEntry[DifluidCoordinator]
 
-
-# Brew clock: a wall clock step larger than this against the monotonic
-# clock (NTP) is not followed while a brew is pending (see ``_now``).
-CLOCK_STEP = 1.0  # s
 
 # Diagnostics (0.5.0): log raw bytes when the raw weight jumps this much
 # (x10 g, i.e. 50 g); hunting a recurring single -197.5 g frame.
@@ -171,22 +159,12 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         self._info_waiters: dict[str, asyncio.Future[str]] = {}
         self.device_info: dict[str, str] = {}
         self._connecting = False
-        self.brew_tracker = BrewTracker(brew_config_from_options(dict(entry.options)))
-        self.brews = BrewHistory(hass, entry.entry_id, self._device_id)
-        self._cancel_brew_tick: CALLBACK_TYPE | None = None
-        self._live: LiveBrew | None = None
-        # "Prepare brew" switch: integration state, independent of the scale.
-        self.brew_ready = False
-        self._ready_dose: float | None = None
-        self._ready_target: dict | None = None
-        self._cancel_ready_timeout: CALLBACK_TYPE | None = None
-        self._ready_listeners: list[ReadyListener] = []
-        # Adaptive stop at the target (ratio x dose, or the profile's exit).
-        self.autostop = AutoStop(hass, self, entry.entry_id)
-        # The ready view shows the target: follow target and option changes.
-        self.autostop.async_add_listener(self._refresh_ready_dose)
-        # 1.0.0b8: and the dose set in the number "Dose" (recipe store).
-        self.autostop.recipes.async_add_listener(self._refresh_ready_dose)
+        # Scale-provider object (contract 1.0): frames, timer state, commands.
+        self.provider = DifluidScaleProvider(self)
+        # HA device id the provider is registered under (None: not registered).
+        self.provider_device_id: str | None = None
+        # Last connection state sent to the provider listeners.
+        self._connection_sent = False
         # Data decoded from the notification being handled.
         self._sensor: SensorData | None = None
         self._status: StatusData | None = None
@@ -194,9 +172,6 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         self._changed = False
         # Warned about a weight unit without a gram conversion (audit B8).
         self._unit_warned = False
-        # Brew clock (audit A8): wall time for stored starts, but durations
-        # inside a brew follow the monotonic clock (see ``_now``).
-        self._clock_anchor: tuple[float, float] | None = None
         # Throttled error logging per handler (_guarded).
         self._error_logged: dict[str, float] = {}
         self._error_repeats: dict[str, int] = {}
@@ -237,7 +212,7 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
 
     @callback
     def async_listen_ha_stop(self) -> CALLBACK_TYPE:
-        """Hand a pending brew over on HA stop too (entries are not unloaded).
+        """Disconnect on HA stop too (entries are not unloaded then).
 
         Returns a remover for ``async_on_unload``; safe after the event fired.
         """
@@ -259,42 +234,18 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
 
         return _remove
 
-    @callback
-    def async_restore_brew(self) -> None:
-        """Take over a brew in progress from the previous instance (reload)."""
-        if (active := self.brews.take_active()) is None:
-            return
-        if self.brew_tracker.restore_active(active):
-            _LOGGER.debug("%s: brew in progress restored", self.address)
-            self._handle_brew_result(None)
-
     async def async_shutdown(self) -> None:
-        """Disconnect cleanly on unload or HA stop.
-
-        A brew in progress is not finalized: it is handed to the next
-        instance (reload) through the store, which continues it like after
-        a reconnect. Nothing of this instance acts after this point.
-        """
+        """Disconnect cleanly on unload or HA stop."""
         if self._unloading:
             return  # also registered via async_on_unload
         self._unloading = True
         self._stop_poll()
-        self._stop_brew_tick()
-        self._stop_ready_timeout()
-        self.autostop.async_stop_watching()
-        await self.autostop.throttle.async_shutdown()
-        self.brews.set_active(self.brew_tracker.export_active(self._now()))
-        if self._live is not None:
-            self._live = None
-            self._send_live(end_message(reason="unloaded"))
         client, self._client = self._client, None
         if client is not None and client.is_connected:
             try:
                 await client.disconnect()
             except BleakError as err:
                 _LOGGER.debug("%s: error during disconnect: %s", self.address, err)
-        await self.brews.async_flush()
-        await self.autostop.async_flush()
         await super().async_shutdown()
 
     # -------------------------------------------------------------- connection
@@ -467,6 +418,7 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
 
             _LOGGER.debug("%s: connected", self.address)
             self._start_poll()
+            self._emit_connection()
             self.async_update_listeners()
             self.config_entry.async_create_background_task(
                 self.hass,
@@ -552,8 +504,8 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
     @callback
     def _async_handle_disconnect(self, client: BleakClientWithServiceCache) -> None:
         if self._unloading:
-            # Unloaded (bleak reports our own disconnect late): the brew was
-            # handed over, nothing may park it or restart the tick here.
+            # Unloaded (bleak reports our own disconnect late): nothing of
+            # this instance acts any more.
             if self._client is client:
                 self._client = None
             return
@@ -564,11 +516,7 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         self._stop_poll()
         self._buffer.clear()
         self._serial.reset()
-        # A throttled pump goes back to 100 % at once (no weight any more).
-        self._guarded("pump throttle", self.autostop.throttle.async_ble_lost)
-        # A running brew is parked, not closed: it resumes if the scale comes
-        # back with the same running timer (see BrewTracker.disconnect).
-        self._handle_brew_result(self.brew_tracker.disconnect(self._now()))
+        self._emit_connection()
         self.async_update_listeners()
         # Reconnect happens on the next advertisement; clear HA's history so
         # an unchanged advertisement (quick power cycle) is not dropped.
@@ -603,7 +551,7 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
     def _on_notification(self, _char: object, payload: bytearray) -> None:
         """Handle a notification; one packet may hold several frames.
 
-        Every frame and every consumer (brew tracker, auto-stop, entities,
+        Every frame and every consumer (provider listeners, entities,
         key listeners) is guarded on its own: an error in one is logged and
         does not drop the rest of the packet.
         """
@@ -710,32 +658,21 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
                 self._guarded("weight unit", self._weight_unconvertible)
             else:
                 self._unit_warned = False
-                now = self._now()
-                # Backlog detection on a monotonic clock (0.7.0b6).
-                mono = time.monotonic()
-                self._guarded(
-                    "brew tracker",
-                    lambda: self._handle_brew_result(
-                        self.brew_tracker.feed_sample(
-                            now, grams, new_sensor.flow_rate, new_sensor.timer, mono
-                        )
-                    ),
+                # Every frame goes to the provider listeners, also one whose
+                # weight did not change (the hub isolates listener errors).
+                self.provider.hub.emit_sample(
+                    grams,
+                    new_sensor.flow_rate,
+                    new_sensor.timer,
+                    time.monotonic(),
+                    time.time(),
                 )
-                # After the tracker (brew state is current), before the
-                # rest of the frame: the cut goes out without delay.
-                # Its time on the scale's clock when it came in a backlog
-                # (never going back, see BrewTracker.data_time).
-                placed = self.brew_tracker.data_time(now)
-                self._guarded(
-                    "auto-stop", self.autostop.feed_sample, now, grams, placed
-                )
-                self._guarded("ready dose", self._refresh_ready_dose)
         elif (new_status := parse_status(frame)) is not None:
             if self._status is None or new_status.raw != self._status.raw:
                 self._changed = True
             self._status = new_status
             self._status_event.set()
-            self._guarded("brew tracker", self._feed_brew_state, new_status.state)
+            self._guarded("timer state", self._emit_timer_state, new_status.state)
         elif (setting := parse_setting(frame)) is not None:
             cmd, value = setting
             if self._settings.get(cmd) != value:
@@ -756,54 +693,27 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
                 frame.data.hex(),
             )
 
-    def _now(self) -> float:
-        """Brew clock, epoch seconds (audit A8).
-
-        The wall clock, except while a brew is pending (running, tail,
-        parked) and the wall clock stepped (NTP, by more than CLOCK_STEP
-        against the monotonic clock since the last reading): then the
-        monotonic continuation of the last reading, so durations inside
-        the brew are not distorted. Between brews it follows the wall
-        clock again. Stored values keep their format (epoch seconds)."""
-        wall, mono = time.time(), time.monotonic()
-        anchor = self._clock_anchor
-        if anchor is not None and self.brew_tracker.active:
-            expected = anchor[0] + (mono - anchor[1])
-            if abs(wall - expected) > CLOCK_STEP:
-                return expected
-        self._clock_anchor = (wall, mono)
-        return wall
-
     @callback
     def _weight_unconvertible(self) -> None:
-        """A weight frame in a unit without a gram conversion ("gering"):
-        no sample reaches brew detection, auto-stop or throttle (audit B8).
-        A throttled pump goes back to full power (like a BLE drop: no
-        weight, no cut) and a running pump profile ends too (without weight
-        no auto-stop would end its shot); warned once while it lasts if a
-        brew runs, the auto-stop is on or a profile runs."""
-        if not self._unit_warned:
-            self._unit_warned = True
-            profiles = self.autostop.throttle.profiles
-            if (
-                self.brew_tracker.active
-                or self.autostop.enabled
-                or profiles.current is not None
-            ):
-                _LOGGER.warning(
-                    "%s: the scale shows the weight in a unit that cannot be "
-                    "converted to grams: no auto-stop, no pump throttle and "
-                    "no pump profile until it shows grams or ounces again; "
-                    "the pump goes back to full power",
-                    self.address,
-                )
-        self.autostop.throttle.async_ble_lost(reason="no_weight")
-        self.autostop.throttle.profiles.end("no_weight")
+        """A weight frame in a unit without a gram conversion ("gering"): no
+        sample reaches the provider listeners (the contract carries grams
+        only). Warned once while it lasts, if a consumer is listening."""
+        if self._unit_warned:
+            return
+        self._unit_warned = True
+        _LOGGER.log(
+            logging.WARNING if len(self.provider.hub) else logging.DEBUG,
+            "%s: the scale shows the weight in a unit that cannot be converted "
+            "to grams: no weight samples are passed on until it shows grams or "
+            "ounces again",
+            self.address,
+        )
 
-    # ---------------------------------------------------------------- brews
+    # ------------------------------------------------------- provider events
 
     @callback
-    def _device_id(self) -> str | None:
+    def device_id(self) -> str | None:
+        """HA device registry id of this scale (None before it exists)."""
         # Not ``async_get_device``: deprecated from HA 2026.11 on (device
         # identifiers are no longer unique across config entries).
         registry = dr.async_get(self.hass)
@@ -815,218 +725,27 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         return None
 
     @callback
-    def _feed_brew_state(self, state: int) -> None:
+    def _emit_timer_state(self, state: int) -> None:
+        """Device state -> ``on_timer_state``; states that say nothing about
+        the timer (e.g. taring) are not passed on."""
         if state in _TIMER_RUNNING_STATES:
             running = True
         elif state in _TIMER_STOPPED_STATES:
             running = False
         else:
             return
-        self._handle_brew_result(
-            self.brew_tracker.feed_timer_state(
-                self._now(), running, reset=state in _TIMER_RESET_STATES
-            )
+        self.provider.hub.emit_timer_state(
+            running, state in _TIMER_RESET_STATES
         )
 
     @callback
-    def _handle_brew_result(self, result: BrewResult | None) -> None:
-        """Store a finished brew; keep live data and the tick in step."""
-        if self._unloading:
+    def _emit_connection(self) -> None:
+        """Tell the provider listeners about a change of the link."""
+        connected = self.connected
+        if connected == self._connection_sent:
             return
-        try:
-            self._handle_brew_step(result)
-        finally:
-            # A bean's ratio chosen during the brew applies from here on.
-            self.autostop.apply_deferred_ratio()
-
-    @callback
-    def _handle_brew_step(self, result: BrewResult | None) -> None:
-        tracker = self.brew_tracker
-        self.autostop.brew_finished(result, tracker.last_discard_reason is not None)
-        throttle = self.autostop.throttle
-        if result is not None:
-            self._guarded("pump throttle", throttle.brew_finished, result.start)
-        elif tracker.last_discard_reason:
-            self._guarded("pump throttle", throttle.brew_discarded)
-        if result is not None:
-            brew = self.brews.async_add_result(
-                result,
-                bean=self.autostop.brew_bean(result.start),
-                recipe=self.autostop.brew_recipe(result.start),
-                grind=self.autostop.brew_grind(result.start),
-                grind_step=self.autostop.brew_grind_step(result.start),
-                fallback_dose=self.autostop.brew_fallback_dose(result.start),
-                fallback_counted=self.autostop.brew_dose_carried(result.start),
-                target=self.autostop.brew_target(result.start, result.dose),
-                cut_at=self.autostop.cut_offset(result.start),
-                switch_latency=self.autostop.switch_latency_for(result.start),
-                switch_latency_unknown=self.autostop.switch_latency_unknown_for(
-                    result.start
-                ),
-                relay=throttle.relay_for(result.start),
-                throttle=throttle.brew_record(result.start),
-            )
-            self.autostop.async_brew_stored(brew)
-            summary = brew_summary(brew)
-            summary["learned"] = self.autostop.learned(brew)
-            self._end_live(end_message(brew=summary))
-        elif tracker.last_discard_reason:
-            _LOGGER.debug(
-                "%s: run discarded (%s)", self.address, tracker.last_discard_reason
-            )
-            self._end_live(
-                end_message(
-                    reason=tracker.last_discard_code,
-                    detail=tracker.last_discard_reason,
-                )
-            )
-            tracker.last_discard_reason = None
-            tracker.last_discard_code = None
-        if tracker.active and self._live is None:
-            # Brew start: its bean is fixed now (stored brew, auto-stop).
-            self.autostop.brew_bean(tracker.start)
-            self._live = LiveBrew(
-                tracker,
-                self.autostop.brew_target,
-                self.autostop.cut_offset,
-                self.autostop.throttle.live_info,
-                self.autostop.resolve_dose,
-            )
-            # A running brew suspends the backstop; only its end turns the
-            # "Prepare brew" switch off.
-            self._stop_ready_timeout()
-            self._send_live(self._live.start_message(tracker, self._now()))
-        elif not tracker.active and self._live is not None:
-            self._end_live(end_message(reason="ended"))
-        if tracker.active and self._cancel_brew_tick is None:
-            self._cancel_brew_tick = async_track_time_interval(
-                self.hass, self._async_brew_tick, BREW_TICK_INTERVAL
-            )
-        elif not tracker.active:
-            self._stop_brew_tick()
-
-    @callback
-    def _async_brew_tick(self, _now: datetime) -> None:
-        """Stall check, end of tail, parking backstop; coalesced live push."""
-        if self._unloading:
-            return
-        now = self._now()
-        self._handle_brew_result(self.brew_tracker.tick(now))
-        if self._live is not None:
-            if (message := self._live.update_message(self.brew_tracker, now)):
-                self._send_live(message)
-
-    @callback
-    def _end_live(self, message: dict) -> None:
-        if self._live is None:
-            return
-        # Points recorded since the last tick are not sent: the card shows
-        # the stored brew (full profile) next.
-        self._live = None
-        # The brew is over (stored or discarded): disarm "Prepare brew".
-        # Sent before live_end so the card never shows the empty ready
-        # chart in between.
-        self.async_set_brew_ready(False)
-        self._send_live(message)
-
-    @callback
-    def _send_live(self, message: dict) -> None:
-        async_dispatcher_send(
-            self.hass, SIGNAL_LIVE.format(self.config_entry.entry_id), message
-        )
-
-    @callback
-    def live_snapshot(self) -> dict:
-        """What a new live subscriber gets first."""
-        if self._live is None:
-            return {"type": LIVE_IDLE}
-        return self._live.snapshot(self.brew_tracker, self._now())
-
-    # ---------------------------------------------------------- brew ready
-
-    @callback
-    def async_set_brew_ready(self, ready: bool) -> None:
-        """Arm/disarm "Prepare brew" (the card shows an empty live chart).
-
-        Armed without a brew, it turns itself off after READY_TIMEOUT_SECONDS;
-        while a brew is live only the brew's end turns it off.
-        """
-        if self._unloading:
-            return
-        if ready and self._live is None:
-            self._stop_ready_timeout()
-            self._cancel_ready_timeout = async_call_later(
-                self.hass, READY_TIMEOUT_SECONDS, self._async_ready_timeout
-            )
-        elif not ready:
-            self._stop_ready_timeout()
-        if ready == self.brew_ready:
-            return
-        self.brew_ready = ready
-        _LOGGER.debug("%s: brew ready %s", self.address, ready)
-        self._ready_dose = self.ready_dose() if ready else None
-        self._ready_target = (
-            self.autostop.target_for_dose(self._ready_dose) if ready else None
-        )
-        self._send_live(ready_message(ready, self._ready_dose, self._ready_target))
-        for listener in list(self._ready_listeners):
-            listener()
-
-    def ready_dose(self) -> float | None:
-        """Dose the next brew would get (shown in the ready view): the
-        weighed one, else the dose set in the number "Dose" (1.0.0b8)."""
-        return self.autostop.resolve_dose(self.brew_tracker.next_dose(self._now()))
-
-    def ready_snapshot(self) -> dict:
-        """``live_ready`` for a new subscriber."""
-        dose = self.ready_dose() if self.brew_ready else None
-        return ready_message(
-            self.brew_ready, dose, self.autostop.target_for_dose(dose)
-        )
-
-    @callback
-    def _refresh_ready_dose(self) -> None:
-        """Resend ``live_ready`` when the dose for the next brew or its
-        auto-stop target changes (weight samples, target/option changes)."""
-        if self._unloading or not self.brew_ready or self._live is not None:
-            return
-        dose = self.ready_dose()
-        target = self.autostop.target_for_dose(dose)
-        if dose != self._ready_dose or target != self._ready_target:
-            self._ready_dose = dose
-            self._ready_target = target
-            self._send_live(ready_message(True, dose, target))
-
-    @callback
-    def _async_ready_timeout(self, _now: datetime) -> None:
-        self._cancel_ready_timeout = None
-        if self._live is None:
-            _LOGGER.debug("%s: no brew started, brew ready off", self.address)
-            self.async_set_brew_ready(False)
-
-    @callback
-    def _stop_ready_timeout(self) -> None:
-        if self._cancel_ready_timeout is not None:
-            self._cancel_ready_timeout()
-            self._cancel_ready_timeout = None
-
-    @callback
-    def async_add_ready_listener(self, listener: ReadyListener) -> CALLBACK_TYPE:
-        """Register a callback for brew ready changes; return unsubscribe."""
-        self._ready_listeners.append(listener)
-
-        @callback
-        def _remove() -> None:
-            if listener in self._ready_listeners:
-                self._ready_listeners.remove(listener)
-
-        return _remove
-
-    @callback
-    def _stop_brew_tick(self) -> None:
-        if self._cancel_brew_tick is not None:
-            self._cancel_brew_tick()
-            self._cancel_brew_tick = None
+        self._connection_sent = connected
+        self.provider.hub.emit_connection(connected)
 
     def _handle_info_frame(self, frame: Frame) -> None:
         """Resolve pending device-info requests from Func 0 responses."""
@@ -1062,12 +781,12 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
 
     async def async_stop_timer(self) -> None:
         """DLink press, then ask for the state so the stop is seen at once
-        (the brew tracker otherwise notices it only by the timer stalling)."""
+        (a consumer otherwise notices it only by the timer stalling)."""
         await self.async_send(CMD_TIMER_STOP)
         try:
             await self.async_request_status()
         except HomeAssistantError:
-            pass  # the stop itself went out; the stall check still catches it
+            pass  # the stop itself went out; a stalled timer still shows it
 
     async def async_request_status(self, timeout: float = 2.0) -> int | None:
         """Ask for a fresh status frame and return the device state."""

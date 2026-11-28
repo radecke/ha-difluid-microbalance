@@ -848,8 +848,12 @@ class Cut:
     flow: float
     target: float
     predicted: float  # predicted overshoot at the cut (model, no lead)
-    source: str = "yield"  # "ratio" (ratio x dose) or "yield" (fixed target)
+    # "ratio" (x dose), "profile" (1.0.0b3); "yield" (fixed, up to 1.0.0b8)
+    source: str = "ratio"
     dose: float | None = None  # dose the ratio was applied to
+    # Where that dose came from (1.0.0b9): "auto" (weighed), "set" (the number
+    # "Dose" of a prepared brew) or None (no dose).
+    dose_source: str | None = None
     lead: float = 0.0  # s looked ahead (half the sample interval)
     bean: str | None = None  # active bean profile at the cut (analysis only)
     # No level change (cup touched or lifted) within FLOW_WINDOW before the

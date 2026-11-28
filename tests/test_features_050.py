@@ -35,8 +35,8 @@ from test_integration import (
     OPTIONS,
     PLUG,
     PLUG_ATTRS,
+    LEGACY_TARGET,
     RATIO,
-    TARGET,
     FakeClient,
     Scale,
     _auto_shot,
@@ -53,6 +53,7 @@ from custom_components.difluid_scale.autostop import StopStore
 from custom_components.difluid_scale.brew import BREWING, brew_metrics
 from custom_components.difluid_scale.brews import BrewStore
 from custom_components.difluid_scale.const import (
+    BEANS_STORAGE_KEY,
     DOMAIN,
     EVENT_BREW_COMPLETED,
     SIGNAL_LIVE,
@@ -124,7 +125,7 @@ def _restore_targets(hass: HomeAssistant, entry, disable_ratio: bool = False) ->
                 },
             ),
             (
-                State(TARGET, str(target)),
+                State(LEGACY_TARGET, str(target)),
                 {
                     "native_max_value": 100.0,
                     "native_min_value": 0.0,
@@ -405,18 +406,19 @@ async def test_live_stores_load_migrate_and_take_over_targets(
     assert coord.autostop.model.to_dict() == model
     assert coord.autostop.last == LIVE["stop_store"]["data"]["last"]
     assert _state(hass, "sensor.microbalance_stop_learning_samples") == "5"
-    # Targets taken over from the 0.4.0 restore state.
-    assert coord.autostop.ratio == 2.6 and coord.autostop.target == 40.0
-    assert _state(hass, RATIO) == "2.6" and _state(hass, TARGET) == "40.0"
+    # The ratio taken over from the 0.4.0 restore state; the target yield
+    # is gone (1.0.0b9): not taken over, its entity removed from the
+    # registry.
+    assert coord.autostop.ratio == 2.6 and not hasattr(coord.autostop, "target")
+    assert _state(hass, RATIO) == "2.6" and hass.states.get(LEGACY_TARGET) is None
+    assert er.async_get(hass).async_get(LEGACY_TARGET) is None
     async_fire_time_changed(hass, fire_all=True)
     await hass.async_block_till_done()
     stored = hass_storage[stop_key]
     # 0.6.0: stop store 1.3 (``throttle`` added at its defaults).
-    assert stored["minor_version"] == 4
+    assert stored["minor_version"] == 6
     assert stored["data"]["throttle"]["settings"]["mode"] == "observe"
-    assert stored["data"]["settings"] == {
-        "target_ratio": 2.6, "target_yield": 40.0, "bean_id": None,
-    }
+    assert stored["data"]["settings"] == {"target_ratio": 2.6, "bean_id": None}
     assert stored["data"]["model"] == model
 
     # From now on the store decides, not the restore state.
@@ -460,7 +462,7 @@ async def test_targets_taken_over_with_ha_2026_11_restore_api(
     ):
         await _setup(hass, entry)
     autostop = entry.runtime_data.autostop
-    assert autostop.ratio == 2.6 and autostop.target == 40.0
+    assert autostop.ratio == 2.6
 
 
 async def test_disabled_target_entity_keeps_the_target(
@@ -510,7 +512,6 @@ async def test_timer_has_no_state_class_and_icons_from_icons_json(
     registry = er.async_get(hass)
     icons = json.loads((COMPONENT / "icons.json").read_text())["entity"]
     for platform, entity_id, key in (
-        ("number", TARGET, "target_yield"),
         ("number", RATIO, "target_ratio"),
         ("switch", "switch.microbalance_prepare_brew", "brew_ready"),
         ("button", "button.microbalance_reset_stop_learning", "reset_stop_learning"),
@@ -587,8 +588,9 @@ async def test_repair_issue_for_missing_or_unavailable_stop_switch(
     assert _issue(hass, entry) is None
     # ... but at the cut it counts, and the attempt is reported.
     calls = async_mock_service(hass, "switch", "turn_off")
+    # 1.0.0b9: 38 g = ratio x the 18 g dose the shot weighs.
     await hass.services.async_call(
-        "number", "set_value", {"entity_id": TARGET, "value": 38.0}, blocking=True
+        "number", "set_value", {"entity_id": RATIO, "value": 38.0 / 18.0}, blocking=True
     )
     events = _events(hass, AUTO_STOP_EVENT)
     coord = entry.runtime_data
@@ -831,7 +833,7 @@ async def test_bean_profiles_options_flow_select_and_write_back(
     await hass.async_block_till_done()
     assert entry.options["beans"] == beans and entry.options["tail_seconds"] == 4
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["menu_options"] == ["detection", "add_bean", "edit_bean", "delete_bean"]
+    assert result["menu_options"] == ["detection", "grind", "add_bean", "edit_bean", "delete_bean"]
     hass.config_entries.options.async_abort(result["flow_id"])
 
     # Select: options follow the profiles (no "none"); a second bean does
@@ -855,8 +857,11 @@ async def test_bean_profiles_options_flow_select_and_write_back(
         "number", "set_value", {"entity_id": RATIO, "value": 2.4}, blocking=True
     )
     await hass.async_block_till_done()
-    assert entry.options["beans"][0]["ratio"] == 2.4
-    assert entry.options["beans"][1]["ratio"] == 2.5
+    beans_now = coord.autostop.beans
+    assert beans_now[0]["ratio"] == 2.4
+    assert beans_now[1]["ratio"] == 2.5
+    # 0.8.0b2: in the integration's store; the options keep the definition.
+    assert entry.options["beans"][0]["ratio"] == 2.2
     # Edited in the options flow (rename, new ratio): the active bean follows.
     result = await _options_step(hass, entry, "edit_bean")
     kenya = entry.options["beans"][0]["id"]
@@ -1147,7 +1152,7 @@ async def test_runtime_issue_survives_option_save_and_reload(
         "number", "set_value", {"entity_id": RATIO, "value": 2.3}, blocking=True
     )
     await hass.async_block_till_done()
-    assert entry.options["beans"][0]["ratio"] == 2.3
+    assert coord.autostop.beans[0]["ratio"] == 2.3
     assert _issue(hass, entry) is not None
     result = await _options_step(hass, entry, "detection")
     await hass.config_entries.options.async_configure(
@@ -1486,14 +1491,16 @@ async def test_add_bean_persists_across_restart(
     # config entry store itself is HA's job and not mocked here).
     stored = entry.as_dict()
     assert stored["options"]["beans"] == [
-        # 0.7.0b6: the ratio per pump profile too (Standard is active).
-        {"id": resp["bean_id"], "name": "Kenya", "ratio": 2.2, "note": None,
-         "ratios": {"standard": 2.2}, "ratio_written": 2.2}
+        # 0.8.0b2: the definition only ...
+        {"id": resp["bean_id"], "name": "Kenya", "ratio": 2.2, "note": None}
     ]
-    settings = hass_storage[STOP_STORAGE_KEY.format(entry.entry_id)]["data"]["settings"]
-    assert settings == {
-        "target_ratio": 2.2, "target_yield": 0.0, "bean_id": resp["bean_id"],
+    # ... its ratio per pump profile in the integration's bean store.
+    beans_file = hass_storage[BEANS_STORAGE_KEY.format(entry.entry_id)]["data"]
+    assert beans_file["beans"] == {
+        resp["bean_id"]: {"ratios": {"standard": 2.2}, "base": 2.2},
     }
+    settings = hass_storage[STOP_STORAGE_KEY.format(entry.entry_id)]["data"]["settings"]
+    assert settings == {"target_ratio": 2.2, "bean_id": resp["bean_id"]}
     # New start from what was stored.
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -1572,7 +1579,6 @@ async def test_setup_activates_newest_bean_when_none_stored(
     await _setup(hass, entry)
     autostop = entry.runtime_data.autostop
     assert _state(hass, BEAN_SELECT) == "Guji" and autostop.ratio == 2.5
-    assert autostop.target == 38.0
     async_fire_time_changed(hass, fire_all=True)
     await hass.async_block_till_done()
     assert hass_storage[key]["data"]["settings"]["bean_id"] == "01B"
@@ -1656,12 +1662,12 @@ async def test_live_and_ready_messages_carry_the_target(
     async_dispatcher_connect(
         hass, SIGNAL_LIVE.format(entry.entry_id), callback(lambda msg: live.append(msg))
     )
-    # Ready without a dose: the fixed target yield.
+    # Ready without a dose (1.0.0b9): no target, shown as such ("none").
     coord.async_set_brew_ready(True)
-    assert live[-1]["target"] == 38.0 and live[-1]["target_source"] == "yield"
-    assert coord.ready_snapshot()["target"] == 38.0
-    # Ratio set: still no dose, so the yield applies; a weighed dose then
-    # gives ratio x dose (pushed with the dose).
+    assert live[-1]["target"] is None and live[-1]["target_source"] == "none"
+    assert coord.ready_snapshot()["target_source"] == "none"
+    # Ratio set: still no dose, so no target; a weighed dose then gives
+    # ratio x dose (pushed with the dose).
     await hass.services.async_call(
         "number", "set_value", {"entity_id": RATIO, "value": 2.0}, blocking=True
     )

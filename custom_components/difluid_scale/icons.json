@@ -20,9 +20,6 @@
       "target_ratio": {
         "default": "mdi:scale-balance"
       },
-      "target_yield": {
-        "default": "mdi:target"
-      },
       "target_shot_time": {
         "default": "mdi:timer-outline"
       },
@@ -31,6 +28,18 @@
       },
       "standard_pump_power": {
         "default": "mdi:water-pump"
+      },
+      "allonge_flow": {
+        "default": "mdi:water-outline"
+      },
+      "full_flow": {
+        "default": "mdi:gauge-full"
+      },
+      "grind_setting": {
+        "default": "mdi:grain"
+      },
+      "fallback_dose": {
+        "default": "mdi:scale"
       }
     },
     "select": {
@@ -42,6 +51,9 @@
       },
       "pump_profile": {
         "default": "mdi:chart-timeline-variant"
+      },
+      "recipe": {
+        "default": "mdi:notebook-outline"
       }
     },
     "switch": {
@@ -88,6 +100,18 @@
     },
     "export_profile": {
       "service": "mdi:file-export-outline"
+    },
+    "save_recipe": {
+      "service": "mdi:content-save-outline"
+    },
+    "rename_recipe": {
+      "service": "mdi:pencil-outline"
+    },
+    "delete_recipe": {
+      "service": "mdi:delete-outline"
+    },
+    "clear_value": {
+      "service": "mdi:backspace-outline"
     }
   }
 }

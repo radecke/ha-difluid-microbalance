@@ -1,0 +1,9 @@
+{
+  "_source": "Live HA host 2026-11-27 (DiFluid 0.9.0b2), read-only: /config/.storage/difluid_scale.recipes.<entry>. Recipe and bean ids replaced (beans as in live_recipes_2026-11-27.json, matched by name). No own pump profiles existed live (stop store: profiles.user = []).",
+  "recipes": [
+    {"id": "01KRLIVE000000000000000001", "name": "Pacandé Caicedonia 2.8", "bean": "01KBEAN0000000000000000002", "profile": "standard", "ratio": 2.8, "params": {"standard_pump_power": 100.0}},
+    {"id": "01KRLIVE000000000000000002", "name": "Pacandé El Pital 2.7", "bean": "01KBEAN0000000000000000001", "profile": "standard", "ratio": 2.7, "params": {"standard_pump_power": 100.0}},
+    {"id": "01KRLIVE000000000000000003", "name": "19grams Tres Potros 2.8", "bean": "01KBEAN0000000000000000003", "profile": "standard", "ratio": 2.8, "params": {"standard_pump_power": 100.0}}
+  ],
+  "active": "01KRLIVE000000000000000003"
+}

@@ -3,7 +3,7 @@
 Messages (sent as events of ``difluid_scale/subscribe_live``):
 
 - ``live_start``: ``start`` (ISO), ``start_ts`` (epoch s), ``dose`` (dose
-  candidate or null), ``points`` (all points so far), plus the current
+  candidate, else the dose set for the brew (1.0.0b8), or null), ``points`` (all points so far), plus the current
   values below. A client subscribing mid-brew gets this first, with every
   point recorded so far.
 - ``live_points``: ``points`` (only new ``[t, weight, flow]``, t = seconds
@@ -55,6 +55,8 @@ class LiveBrew:
         | None = None,
         cut_fn: Callable[[float], float | None] | None = None,
         throttle_fn: Callable[[float], dict[str, Any] | None] | None = None,
+        dose_fn: Callable[[float | None, float | None], float | None]
+        | None = None,
     ) -> None:
         """Start following the tracker's active brew.
 
@@ -64,11 +66,14 @@ class LiveBrew:
         the brew time stops while the weighing goes on; ``throttle_fn(start)``
         the pump throttle's live values (``throttle``: relay offset, first
         drop in shot time, target time, power trace in profile time, ...;
-        None without a relay start).
+        None without a relay start); ``dose_fn(weighed, start)`` the dose the
+        brew uses (1.0.0b8: the weighed one, else the dose set for it).
         """
         assert tracker.start is not None
         self.start: float = tracker.start
         self.dose = tracker.dose_candidate
+        if dose_fn is not None:
+            self.dose = dose_fn(self.dose, self.start)
         self._target_fn = target_fn
         self._cut_fn = cut_fn
         self._throttle_fn = throttle_fn

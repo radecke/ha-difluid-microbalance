@@ -10,7 +10,9 @@ while the bean is active makes it the bean's) and keeps one target ratio
 per pump profile (``ratios``: {profile label: ratio}, e.g. Standard 1:2.7,
 Allongé 1:5). Selecting a bean selects its profile, then its ratio for that
 profile; choosing another profile loads the bean's ratio for it (missing:
-the profile's own ratio target, else the bean's ratio, then remembered);
+the bean's ratio, then remembered; up to 1.0.0b3 first the profile's own
+top-level ratio target). Since 1.0.0b4 only built-ins use these ratios:
+own profiles end the shot by their last phase or are stopped by hand;
 changing the target ratio writes it back for the active profile. ``ratio``
 stays the ratio for the bean's own profile (Standard without one): older
 versions read only that, and a bean without ``ratios`` (written by them)
@@ -24,10 +26,7 @@ from typing import Any
 
 from .const import BEAN_NONE, CONF_BEANS
 from .profiles import (
-    OPERATOR_GTE,
     PROFILE_STANDARD,
-    TARGET_RATIO,
-    Profile,
     builtin_id,
     label_key,
 )
@@ -156,32 +155,6 @@ def bean_ratio_for(bean: Mapping[str, Any], label: str) -> float | None:
         (float(v) for k, v in ratios.items() if label_key(k) == key and _ratio_ok(v)),
         None,
     )
-
-
-def profile_ratio(profile: Profile | None) -> float | None:
-    """A pump profile's own target ratio, if its JSON has one: a ``ratio``
-    target at the top level, else the ``gte`` ratio exit of its last phase
-    (where the auto-stop ends the shot); None otherwise."""
-    if profile is None:
-        return None
-    raw = profile.raw if isinstance(profile.raw, Mapping) else {}
-    for target in raw.get("targets") or []:
-        if (
-            isinstance(target, Mapping)
-            and target.get("type") == TARGET_RATIO
-            and target.get("operator", OPERATOR_GTE) == OPERATOR_GTE
-            and _ratio_ok(target.get("value"))
-        ):
-            return round(float(target["value"]), 2)
-    if profile.phases:
-        for target in profile.phases[-1].targets:
-            if (
-                target.type == TARGET_RATIO
-                and target.operator == OPERATOR_GTE
-                and _ratio_ok(target.value)
-            ):
-                return round(float(target.value), 2)
-    return None
 
 
 def find_bean(
@@ -366,3 +339,351 @@ def migrate_bean_profiles(options: Mapping[str, Any]) -> dict[str, Any]:
     if CONF_BEANS not in options:
         return dict(options)
     return {**options, CONF_BEANS: beans}
+
+
+# ------------------------------------------------- runtime state (0.8.0b2)
+#
+# What changes while brewing - a bean's pump profile (the one chosen last
+# while it was active) and its ratio per pump profile - lives in the
+# integration's own bean store (``AutoStop.bean_states``, a file of its
+# own), not in the config entry options: every options write makes Home
+# Assistant (and integrations watching config entries) do work far beyond
+# this integration. The options keep the bean's definition: id, name, note,
+# target shot time and ``ratio``.
+#
+# ``ratio`` in the options is the bean's ratio for *Standard* (as of the
+# last options write): an older version (0.7.0 and before) reads a bean
+# without ``ratios`` as {Standard: ratio}, so after a downgrade espresso
+# keeps its espresso ratio (not, say, the bean's Allongé ratio). A bean
+# without a Standard ratio gets the ratio choosing Standard would give it
+# (``options_ratio``).
+#
+# State per bean id: {"ratios": {profile label: ratio}, "profile": label
+# (missing: none), "base": the options ``ratio`` it goes with}. An options
+# ``ratio`` (or a Standard ratio written by an older version) that differs
+# from ``base`` was changed there: it becomes the bean's Standard ratio;
+# one equal to ``base`` is unchanged and the stored one stays.
+
+BEAN_RUNTIME_KEYS = (BEAN_PROFILE, BEAN_RATIOS, BEAN_RATIO_WRITTEN)
+STATE_BASE = "base"
+# 1.0.0b9 (decision 0057): the target shot time set with the number while
+# the bean is active (no recipe chosen) is runtime state too: ``shot_time``
+# in the bean's state, with ``shot_time_base`` = the options' target shot
+# time it was set over (0: none). It wins while the options still have that
+# value; a target shot time changed in the options flow wins over it (the
+# options flow saves the bean with the value it shows, the state's, so it
+# goes into the options there). Older versions ignore both keys.
+STATE_SHOT_TIME = "shot_time"
+STATE_SHOT_TIME_BASE = "shot_time_base"
+_SHOT_TIME_KEYS = (STATE_SHOT_TIME, STATE_SHOT_TIME_BASE)
+
+
+def _shot_time_ok(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and SHOT_TIME_MIN <= value <= SHOT_TIME_MAX
+    )
+
+
+def options_shot_time_base(raw: Mapping[str, Any]) -> float:
+    """An options bean's target shot time as a ``shot_time_base`` (0: none)."""
+    value = raw.get(BEAN_SHOT_TIME)
+    return round(float(value), 1) if _shot_time_ok(value) else 0.0
+
+
+def _keep_shot_time(
+    state: dict[str, Any], old: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """``state`` with the runtime target shot time of ``old`` (if any)."""
+    if old is not None and STATE_SHOT_TIME in old:
+        for key in _SHOT_TIME_KEYS:
+            if key in old:
+                state[key] = old[key]
+    return state
+
+
+def has_runtime(raw: Mapping[str, Any]) -> bool:
+    """Whether an options bean still carries runtime values (options flow
+    of an unloaded entry, an older version, or before 0.8.0b2)."""
+    return any(key in raw for key in BEAN_RUNTIME_KEYS)
+
+
+def options_ratio(bean: Mapping[str, Any]) -> float:
+    """The ``ratio`` a (parsed) bean gets in the options: the ratio it gets
+    with the pump profile Standard - as ``AutoStop._bean_ratio`` picks it:
+    its own Standard ratio, else the bean's ``ratio`` as the starting value
+    (the ratio for its own profile, what choosing Standard would set and
+    remember)."""
+    standard = bean_ratio_for(bean, PROFILE_STANDARD)
+    if standard is not None:
+        return standard
+    own = bean_ratio_for(bean, bean.get(BEAN_PROFILE) or PROFILE_STANDARD)
+    return own if own is not None else round(float(bean[BEAN_RATIO]), 2)
+
+
+def bean_definition(raw: Mapping[str, Any], ratio: float | None = None) -> dict[str, Any]:
+    """An options bean without its runtime values (``ratio``: replaced)."""
+    out = {k: v for k, v in raw.items() if k not in BEAN_RUNTIME_KEYS}
+    if ratio is not None:
+        out[BEAN_RATIO] = ratio
+    return out
+
+
+def parse_bean_states(data: Any) -> dict[str, dict[str, Any]]:
+    """Stored bean states, invalid entries and values skipped."""
+    states: dict[str, dict[str, Any]] = {}
+    if not isinstance(data, Mapping):
+        return states
+    for bean_id, raw in data.items():
+        if not isinstance(raw, Mapping):
+            continue
+        state: dict[str, Any] = {BEAN_RATIOS: {}}
+        ratios = raw.get(BEAN_RATIOS)
+        if isinstance(ratios, Mapping):
+            for label, value in ratios.items():
+                if (
+                    isinstance(label, str)
+                    and 0 < len(label.strip()) <= PROFILE_LABEL_MAX
+                    and _ratio_ok(value)
+                ):
+                    state[BEAN_RATIOS][label.strip()] = round(float(value), 2)
+        profile = raw.get(BEAN_PROFILE)
+        if isinstance(profile, str) and 0 < len(profile.strip()) <= PROFILE_LABEL_MAX:
+            state[BEAN_PROFILE] = profile.strip()
+        if _ratio_ok(raw.get(STATE_BASE)):
+            state[STATE_BASE] = round(float(raw[STATE_BASE]), 2)
+        base = raw.get(STATE_SHOT_TIME_BASE)
+        if _shot_time_ok(raw.get(STATE_SHOT_TIME)) and (
+            base == 0 or _shot_time_ok(base)
+        ):
+            state[STATE_SHOT_TIME] = round(float(raw[STATE_SHOT_TIME]), 1)
+            state[STATE_SHOT_TIME_BASE] = round(float(base), 1)
+        states[str(bean_id)] = state
+    return states
+
+
+def bean_state_of(bean: Mapping[str, Any], base: float | None) -> dict[str, Any]:
+    """The runtime state of a (parsed) bean; ``base``: the options
+    ``ratio`` it goes with."""
+    state: dict[str, Any] = {BEAN_RATIOS: dict(bean.get(BEAN_RATIOS) or {})}
+    if bean.get(BEAN_PROFILE):
+        state[BEAN_PROFILE] = bean[BEAN_PROFILE]
+    if _ratio_ok(base):
+        state[STATE_BASE] = round(float(base), 2)
+    return state
+
+
+def beans_with_state(
+    options: Mapping[str, Any], states: Mapping[str, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The bean profiles: the options' definitions with their stored state
+    (an options bean still carrying runtime values: those)."""
+    raws: list[Any] = []
+    for raw in options.get(CONF_BEANS) or []:
+        if isinstance(raw, Mapping) and not has_runtime(raw):
+            state = states.get(str(raw.get(BEAN_ID)))
+            if state is not None:
+                base = options_shot_time_base(raw)
+                raw = {**raw, BEAN_RATIOS: dict(state.get(BEAN_RATIOS) or {})}
+                if state.get(BEAN_PROFILE):
+                    raw[BEAN_PROFILE] = state[BEAN_PROFILE]
+                if (
+                    STATE_SHOT_TIME in state
+                    and state.get(STATE_SHOT_TIME_BASE) == base
+                ):
+                    # Set with the number (1.0.0b9), the options unchanged
+                    # since: the runtime value wins.
+                    raw[BEAN_SHOT_TIME] = state[STATE_SHOT_TIME]
+        raws.append(raw)
+    return beans_from_options({CONF_BEANS: raws})
+
+
+def split_beans(
+    beans: list[dict[str, Any]], options: Mapping[str, Any]
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """(Parsed) beans as the options flow saves them, split into their
+    states (authoritative: also a cleared profile) and their definitions
+    for the options (``ratio``: see ``options_ratio``)."""
+    states: dict[str, dict[str, Any]] = {}
+    definitions: list[dict[str, Any]] = []
+    for bean in beans:
+        ratio = options_ratio(bean)
+        states[bean[BEAN_ID]] = bean_state_of(bean, ratio)
+        definitions.append(bean_definition(bean, ratio))
+    return states, definitions
+
+
+def absorb_bean_options(
+    options: Mapping[str, Any], states: Mapping[str, Mapping[str, Any]]
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any] | None]:
+    """Take runtime values out of the options into the bean states.
+
+    Returns the new states and the new options (None: the options stay).
+    An options bean with runtime values (an older version, the options
+    flow of an unloaded entry, data before 0.8.0b2) updates its state: its
+    ratios per profile replace the stored ones of the same profile (others
+    are kept) - except a Standard ratio equal to the state's ``base``: that
+    is the options' own value, unchanged there, and the stored (maybe
+    newer) one stays. A profile it names replaces the stored one,
+    ``"profile": null`` (options flow of an unloaded entry) clears it, no
+    ``profile`` key keeps it (an older version does not know it). The
+    options keep its definition with ``ratio`` = ``options_ratio``. An options
+    ``ratio`` that differs from the state's ``base`` (changed by an older
+    version) becomes the Standard ratio. States of beans that are gone are
+    dropped. Idempotent: a second run changes nothing.
+    """
+    new_states = {k: dict(v) for k, v in states.items()}
+    beans: list[Any] = []
+    changed = False
+    for raw in options.get(CONF_BEANS) or []:
+        if not isinstance(raw, Mapping):
+            beans.append(raw)
+            continue
+        bean_id = str(raw.get(BEAN_ID))
+        state = new_states.get(bean_id)
+        if has_runtime(raw):
+            parsed = beans_from_options({CONF_BEANS: [raw]})
+            if not parsed:
+                beans.append(raw)  # invalid: left as it is
+                continue
+            bean = parsed[0]
+            ratios = dict((state or {}).get(BEAN_RATIOS) or {})
+            base = (state or {}).get(STATE_BASE)
+            standard = label_key(PROFILE_STANDARD)
+            for label, value in bean[BEAN_RATIOS].items():
+                if (
+                    state is not None
+                    and label_key(label) == standard
+                    and base is not None
+                    and round(float(value), 2) == base
+                ):
+                    continue  # unchanged in the options: the stored one stays
+                ratios = _set_ratio(ratios, label, value)
+            merged = {**bean, BEAN_RATIOS: ratios}
+            if raw.get(BEAN_PROFILE, "") is None:
+                merged.pop(BEAN_PROFILE, None)  # cleared (options flow)
+            elif not bean.get(BEAN_PROFILE) and (state or {}).get(BEAN_PROFILE):
+                merged[BEAN_PROFILE] = state[BEAN_PROFILE]
+            ratio = options_ratio(merged)
+            new_states[bean_id] = _keep_shot_time(bean_state_of(merged, ratio), state)
+            beans.append(bean_definition(raw, ratio))
+            changed = True
+            continue
+        beans.append(raw)
+        ratio = raw.get(BEAN_RATIO)
+        if (
+            state is not None
+            and _ratio_ok(ratio)
+            and state.get(STATE_BASE) is not None
+            and round(float(ratio), 2) != state[STATE_BASE]
+        ):
+            state[BEAN_RATIOS] = _set_ratio(
+                dict(state.get(BEAN_RATIOS) or {}), PROFILE_STANDARD, float(ratio)
+            )
+            state[STATE_BASE] = round(float(ratio), 2)
+    ids = {str(b.get(BEAN_ID)) for b in beans if isinstance(b, Mapping)}
+    new_states = {k: v for k, v in new_states.items() if k in ids}
+    return new_states, ({**options, CONF_BEANS: beans} if changed else None)
+
+
+def with_state_update(
+    states: Mapping[str, Mapping[str, Any]],
+    bean: Mapping[str, Any],
+    *,
+    profile: str | None = None,
+    ratio: float | None = None,
+    ratio_profile: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """New states with one (parsed) bean changed: its pump profile
+    (``profile``) and/or its ratio for ``ratio_profile`` (default: its own
+    profile, or Standard). ``base`` stays (the options are not written)."""
+    bean_id = str(bean[BEAN_ID])
+    old = states.get(bean_id)
+    base = (old or {}).get(STATE_BASE)
+    if base is None:
+        base = options_ratio(bean)
+    state = _keep_shot_time(bean_state_of(bean, base), old)
+    if profile is not None:
+        state[BEAN_PROFILE] = profile
+    if ratio is not None:
+        state[BEAN_RATIOS] = _set_ratio(
+            state[BEAN_RATIOS],
+            ratio_profile or state.get(BEAN_PROFILE) or PROFILE_STANDARD,
+            ratio,
+        )
+    return {**{k: dict(v) for k, v in states.items()}, bean_id: state}
+
+
+def with_shot_time(
+    states: Mapping[str, Mapping[str, Any]],
+    bean: Mapping[str, Any],
+    shot_time: float,
+    options_bean: Mapping[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """New states with the (parsed) bean's target shot time set at runtime
+    (1.0.0b9); ``options_bean``: its definition in the options (the base)."""
+    new = with_state_update(states, bean)
+    state = new[str(bean[BEAN_ID])]
+    state[STATE_SHOT_TIME] = round(
+        min(SHOT_TIME_MAX, max(SHOT_TIME_MIN, float(shot_time))), 1
+    )
+    state[STATE_SHOT_TIME_BASE] = options_shot_time_base(options_bean or {})
+    return new
+
+
+def states_without_profile(
+    states: Mapping[str, Mapping[str, Any]], label: str
+) -> dict[str, dict[str, Any]] | None:
+    """New states with the pump profile ``label`` (deleted) removed from
+    the beans that had it; their ratio for it is kept (should a profile of
+    that label come back). None when no bean had it."""
+    key = label_key(label)
+    changed = False
+    new: dict[str, dict[str, Any]] = {}
+    for bean_id, state in states.items():
+        state = dict(state)
+        if isinstance(state.get(BEAN_PROFILE), str) and label_key(state[BEAN_PROFILE]) == key:
+            del state[BEAN_PROFILE]
+            changed = True
+        new[bean_id] = state
+    return new if changed else None
+
+
+def states_with_profile_ids(
+    states: Mapping[str, Mapping[str, Any]], resolve: Any
+) -> dict[str, dict[str, Any]] | None:
+    """Bean states with imported pump profiles named by their stable id
+    (0.9.0) instead of their label: the bean's profile and the keys of its
+    ratios. ``resolve(label)`` gives the id of the profile a label (or id)
+    names, None for none (a deleted profile: its ratio stays under the old
+    key). Two keys for the same profile (an older version wrote the label
+    again after a downgrade): the label's value wins, it is the newer.
+    None when nothing changed (idempotent)."""
+    changed = False
+    new: dict[str, dict[str, Any]] = {}
+    for bean_id, state in states.items():
+        state = dict(state)
+        profile = state.get(BEAN_PROFILE)
+        if isinstance(profile, str):
+            pid = resolve(profile)
+            if pid is not None and pid != profile:
+                state[BEAN_PROFILE] = pid
+                changed = True
+        ratios = state.get(BEAN_RATIOS)
+        if isinstance(ratios, Mapping):
+            out: dict[str, float] = {}
+            relabelled: dict[str, float] = {}
+            for key, value in ratios.items():
+                pid = resolve(key)
+                if pid is not None and pid != key:
+                    relabelled[pid] = value
+                    changed = True
+                else:
+                    out[key] = value
+            for pid, value in relabelled.items():
+                out = {k: v for k, v in out.items() if label_key(k) != label_key(pid)}
+                out[pid] = value
+            state[BEAN_RATIOS] = out
+        new[bean_id] = state
+    return new if changed else None

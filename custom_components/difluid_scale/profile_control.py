@@ -38,7 +38,6 @@ the throttle does, decision 0052).
 
 from __future__ import annotations
 
-import dataclasses
 from datetime import UTC, datetime
 import logging
 from typing import TYPE_CHECKING, Any
@@ -57,7 +56,8 @@ from .profiles import (
     Profile,
     ProfileLibrary,
     ProfileRun,
-    label_key,
+    params_revision,
+    with_params,
 )
 from .throttle_model import MODE_OFF, MODE_THROTTLE, POWER_MAX, PowerGrid
 
@@ -106,6 +106,10 @@ class _Run:
         # during a bloom (no flow), which ends the brew there (warned).
         self.scale_auto_stop_timing = False
         self.started_wall: float | None = None
+        # The run's dose is the brew's (1.0.0b8): resolved again on every
+        # update until the brew tracker runs, then fixed (the weighed dose
+        # or the dose set at the brew's start, as auto-stop and record).
+        self.dose_fixed = False
 
 
 class ProfileControl:
@@ -150,7 +154,7 @@ class ProfileControl:
         mode off or the profile is the throttle's."""
         self.end("relay_on")  # a run left over (relay off missed)
         mode = self.throttle.mode
-        profile = self._with_standard_power(self.active)
+        profile = self.effective(self.active)
         if mode == MODE_OFF or profile.throttle is not None:
             return
         if not self.throttle.coordinator.brew_ready:
@@ -190,16 +194,16 @@ class ProfileControl:
             if grid.low > 0:
                 run.bloom_not_possible = True
                 _LOGGER.warning(
-                    "%s: profile %s has a 0 %% phase, but pump %s cannot go "
-                    "below %s (its min): that phase runs at the minimum, the "
+                    "%s: profile %s has a pause, but pump %s cannot go "
+                    "below %s (its min): the pause runs at the minimum, the "
                     "pump is not off",
                     self.throttle.coordinator.address, profile.label, pump, grid.low,
                 )
         if profile.has_bloom and self._scale_auto_stop_timing():
             run.scale_auto_stop_timing = True
             _LOGGER.warning(
-                "%s: profile %s has a 0 %% phase and the scale's 'auto stop "
-                "timing' is on: the scale may stop its timer during the bloom, "
+                "%s: profile %s has a pause and the scale's 'auto stop "
+                "timing' is on: the scale may stop its timer during the pause, "
                 "which ends the brew (and the auto-stop) there; turn it off",
                 self.throttle.coordinator.address, profile.label,
             )
@@ -218,10 +222,15 @@ class ProfileControl:
                 run.grid = self.throttle.grid_of(state)
         run.run = ProfileRun(
             profile,
-            floor=self.throttle.floor,
+            pump_min=self.throttle.pump_min,
             grid=run.grid,
             model=self.throttle.model,
             dose=self._dose(),
+            # 1.0.0b3: with a stop switch the last phase's weight/ratio
+            # exits are the auto-stop's target, not a phase end.
+            stop_exits_end_shot=getattr(
+                getattr(self.throttle, "autostop", None), "switch_entity", None
+            ) is not None,
         )
         self.current = run
         self.last_outcome = {
@@ -238,20 +247,24 @@ class ProfileControl:
         )
         self._safe_update(run, 0.0, None, None)
 
-    def _with_standard_power(self, profile: Profile) -> Profile:
-        """The built-in Standard at the *Standard pump power* setting
-        (0.7.0b4, read here at the relay start: a change takes effect with
-        the next shot); every other profile as it is. Clamped to the floor
-        by the run like any profile power."""
-        power = self.throttle.standard_power
-        if not profile.builtin or profile.key != label_key(PROFILE_STANDARD):
-            return profile
-        if power >= POWER_MAX:
-            return profile
-        return dataclasses.replace(
-            profile,
-            phases=tuple(dataclasses.replace(p, power=power) for p in profile.phases),
-        )
+    def effective(self, profile: Profile) -> Profile:
+        """The profile as it runs: with its parameters' settings (0.9.0;
+        the built-in Standard at the *Standard pump power*, Allongé at its
+        flow target), read at the relay start, so a change takes effect
+        with the next shot. Powers are profile % scaled onto the pump's
+        usable range by the run like any profile power. An own profile (1.0.0) with the chosen recipe's
+        values for its parameters, if the recipe is for it."""
+        return with_params(profile, self.param_values(profile))
+
+    def param_values(self, profile: Profile) -> dict[str, float]:
+        """The parameter values ``profile`` runs with: the global settings
+        and, for an own profile, its own parameters (``RecipeManager.
+        own_values``)."""
+        values = dict(self.throttle.param_values())
+        recipes = getattr(self.throttle.autostop, "recipes", None)
+        if profile.own_params and recipes is not None:
+            values.update(recipes.own_values(profile))
+        return values
 
     def _scale_auto_stop_timing(self) -> bool:
         try:
@@ -261,13 +274,51 @@ class ProfileControl:
             return False
 
     def _dose(self) -> float | None:
+        """The dose for ratio exits: the weighed one, else the dose set in
+        the number "Dose" (1.0.0b8, the brew's when one runs)."""
+        return self._dose_state()[0]
+
+    def _dose_state(self) -> tuple[float | None, float | None]:
+        """(the dose for ratio exits, the running brew's start or None).
+        With a brew running: that brew's dose (weighed, else the one set at
+        its start). Before: the next brew's (weighed, else the current
+        setting), which may still change."""
         tracker = self.throttle.coordinator.brew_tracker
         try:
-            if tracker.active:
-                return tracker.dose_candidate
-            return tracker.next_dose(self.throttle.wall())
+            start = tracker.start if tracker.active else None
+            if start is not None:
+                weighed = tracker.dose_candidate
+            else:
+                weighed = tracker.next_dose(self.throttle.wall())
+        except Exception:  # noqa: BLE001 - the dose is optional
+            return None, None
+        if weighed is not None and weighed > 0:
+            return weighed, start
+        return self._set_dose(start), start
+
+    def _refresh_dose(self, run: _Run) -> None:
+        """The run's dose (1.0.0b8): not fixed at the pump start (a weighed
+        dose or the number "Dose" may still change before the brew starts);
+        fixed once this run's brew runs (``brew_start``, matched to the
+        relay start), to the brew's own dose (the same the auto-stop, the
+        live view and the stored brew use)."""
+        if run.run is None or run.dose_fixed:
+            return
+        dose, start = self._dose_state()
+        run.run.dose = dose
+        # Fixed only for the brew matched to this run's relay start (fix
+        # round 2): a brew still running from before (its tail) does not
+        # fix it.
+        run.dose_fixed = start is not None and start == run.brew_start
+
+    def _set_dose(self, start: float | None) -> float | None:
+        autostop = getattr(self.throttle, "autostop", None)
+        try:
+            value = autostop.brew_fallback_dose(start) if autostop is not None else None
         except Exception:  # noqa: BLE001 - the dose is optional
             return None
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+        return float(value) if ok else None
 
     @callback
     def _tick(self, _now: Any = None) -> None:
@@ -337,8 +388,7 @@ class ProfileControl:
     ) -> None:
         prun = run.run
         assert prun is not None
-        if prun.dose is None:
-            prun.dose = self._dose()
+        self._refresh_dose(run)
         if weight is None and not run.no_scale_logged and self._needs_scale(run):
             run.no_scale_logged = True
             _LOGGER.info(
@@ -462,16 +512,24 @@ class ProfileControl:
         drop deadline, the running shot's (shot time and ISO time) and the
         last relay start's outcome."""
         attrs: dict[str, Any] = {
-            "first_drop_deadline": self.active.first_drop_deadline,
+            # As it would run (1.0.0: a chosen recipe's values of an own
+            # profile, e.g. a longer first phase).
+            "first_drop_deadline": self.effective(self.active).first_drop_deadline,
             # 0.7.0b3: the active profile's definition revision (the profile
             # preview tile feature refetches when it changes).
-            "profile_revision": self.active.revision,
+            # 0.9.0: with its parameters' values (Allongé's flow target).
+            # 1.0.0: also when the measured flow at 100 % changes (the
+            # previews draw flow phases with it).
+            "profile_revision": params_revision(
+                self.active, self.param_values(self.active)
+            ) + (f"-f{self.throttle.full_flow:g}" if self.throttle.full_flow else ""),
             # 0.7.0b4: the pump power is really controlled (mode throttle,
             # usable pump entity); the profile preview greys the Standard
             # power out otherwise.
             "pump_controllable": self.throttle.pump_controllable,
             # 0.7.0b4: the auto-stop ends the shot at a target (stop switch
-            # and a target ratio or yield): the preview's end chip.
+            # and a target ratio or yield, or the profile's stop exits):
+            # the preview's end chip.
             "auto_stop_target": self.throttle.autostop.enabled,
             "running": None,
             "running_phase": None,
@@ -528,9 +586,11 @@ class ProfileControl:
 
     @callback
     def check_issues(self) -> None:
-        """Repair issues for a bloom that cannot work as planned (0 %
+        """Repair issues for a pause that cannot work as planned (pause
         phase, mode not off): the scale's auto stop timing is on; the pump
-        entity's min is above 0. Only calls the registry on a change."""
+        entity's min is above 0. And (1.0.0b2) Target time in mode throttle
+        without a measured pump minimum. Only calls the registry on a
+        change."""
         profile = self.active
         relevant = profile.has_bloom and self.throttle.mode != MODE_OFF
         pump = self.throttle.pump_entity
@@ -538,17 +598,22 @@ class ProfileControl:
         pump_min = None
         if state is not None and _number(state.state) is not None:
             pump_min = self.throttle.grid_of(state).low
+        # 1.0.0b2: Target time in mode throttle needs a measured pump
+        # minimum (else it only observes).
+        unmeasured = profile.label if profile.throttle and self.throttle.throttle_blocked else None
         key = (
             profile.label if relevant else None,
             relevant and self._scale_auto_stop_timing(),
             pump,
             pump_min if relevant else None,
+            unmeasured,
         )
         if key == self._issue_key:
             return
         self._issue_key = key
         async_update_profile_issues(
-            self.hass, self.throttle.coordinator.config_entry, key[0], key[1], pump, key[3]
+            self.hass, self.throttle.coordinator.config_entry, key[0], key[1], pump, key[3],
+            unmeasured,
         )
 
     def run_for(self, brew: _Brew | None) -> _Run | None:

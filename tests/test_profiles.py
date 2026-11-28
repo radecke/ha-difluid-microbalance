@@ -40,7 +40,7 @@ def _profile(*phases, label="Test", **extra) -> dict:
 
 
 def _phase(pump=100, duration=10, **kw) -> dict:
-    return {"name": kw.pop("name", "P"), "phase": "brew", "duration": duration, "pump": pump, **kw}
+    return {"name": kw.pop("name", "P"), "duration": duration, "pump": pump, **kw}
 
 
 # ------------------------------------------------------------- format
@@ -87,17 +87,23 @@ def test_parse_subset_and_round_trip() -> None:
     p = pf.parse_profile(json.dumps(raw))  # JSON text works too
     assert p.label == "Test" and p.type == "pro" and not p.builtin
     first = p.phases[0]
-    assert first.kind == "preinfusion" and first.power == 50 and first.transition == "ease-in"
+    assert first.power == 50 and first.transition == "ease-in"
     assert [t.type for t in first.targets] == ["volumetric", "flow", "ratio"]
     assert first.targets[2].operator == "gte"  # default
     assert p.phases[1].flow == 2.0 and p.phases[1].power is None
     out = p.to_json()
-    assert out == raw  # unknown fields kept, nothing added
+    # Unknown fields kept; only the format marker is added (1.0.0b2). Since
+    # 1.0.0b8 ``phase`` (preinfusion/brew) is no field of the format: an
+    # unknown field like any other, kept and ignored.
+    assert not hasattr(first, "kind")
+    assert out == {**raw, "x_format": 2}
     out["phases"][0]["pump"] = 1  # a copy
     assert p.to_json()["phases"][0]["pump"] == 50
-    # Defaults: type pro, phase brew, no valve, no transition, no targets.
+    # Defaults: type pro, no valve, no transition, no targets.
     q = pf.parse_profile({"label": "x", "phases": [{"duration": 5, "pump": 70}]})
-    assert q.type == "pro" and q.phases[0].kind == "brew" and q.phases[0].transition == "instant"
+    assert q.type == "pro" and q.phases[0].transition == "instant"
+    # Any former ``phase`` value is no error any more (unknown field).
+    assert pf.parse_profile(_profile(_phase(phase="steam"))).phases[0].power == 100
 
 
 def test_rejections() -> None:
@@ -129,7 +135,6 @@ def test_rejections() -> None:
         _profile(_phase(transition={"type": "linear", "duration": 3, "target": "volumetric"})),
         "time only",
     )
-    _raises(_profile(_phase(phase="steam")), "preinfusion")
     _raises(_profile(_phase(), x_throttle="target_time"), "reserved for the built-in")
     _raises(_profile(_phase(), x_throttle="other"), "must be 'target_time'", builtin=True)
     _raises(_profile(*[_phase()] * 21), "at most 20 phases")
@@ -200,23 +205,85 @@ def _times(run_: pf.ProfileRun, until: float, step: float = 0.25, **kw) -> list:
     return out
 
 
-def test_power_floor_and_explicit_zero() -> None:
-    prof = pf.parse_profile(_profile(
+def test_pump_power_mapping() -> None:
+    """1.0.0b2 (decision 0056): profile % -> physical % above F."""
+    for p in (0.0, 13.0, 50.0, 100.0):
+        assert pf.pump_power(p, 0.0) == p  # not measured: 1:1
+    assert pf.pump_power(0.0, 40.0) == 40.0
+    assert pf.pump_power(50.0, 40.0) == 70.0
+    assert pf.pump_power(100.0, 40.0) == 100.0
+    assert pf.pump_power(-5.0, 40.0) == 40.0 and pf.pump_power(120.0, 40.0) == 100.0
+    for p in (0.0, 25.0, 50.0, 100.0):
+        assert math.isclose(pf.profile_percent(pf.pump_power(p, 40.0), 40.0), p)
+    assert pf.profile_percent(20.0, 40.0) == 0.0  # below F: 0 %
+
+
+def test_pump_min_scaling_and_pause() -> None:
+    """Profile powers are scaled onto [F, 100]; 0 % is F, only a pause
+    turns the pump off; a ramp out of a pause starts at F."""
+    prof = pf.parse_profile({**_profile(
         _phase(pump=20, duration=2, name="low"),
-        _phase(pump=0, duration=2, name="off"),
+        _phase(pump={"target": "pause"}, duration=2, name="off"),
+        _phase(pump=0, duration=2, name="zero"),
+        _phase(pump={"target": "pause"}, duration=2, name="off2"),
         _phase(pump=100, duration=4, name="ramp", transition={"type": "linear", "duration": 4}),
-    ))
-    r = pf.ProfileRun(prof, floor=45.0, grid=tm.PowerGrid(0.0, 100.0, 2.0))
-    cmds = _times(r, 10.0, step=0.5)
-    assert cmds[0] == (0.0, 46.0)  # 20 % -> the floor, rounded UP on the grid
-    assert (2.0, 0.0) in cmds  # an explicit 0 % (bloom) goes below the floor
-    ramp = [p for t, p in cmds if 4.0 <= t < 8.0]
-    # From 0 the ramp's values below the floor are raised to it.
+    ), "x_format": 2})
+    assert [ph.pause for ph in prof.phases] == [False, True, False, True, False]
+    assert prof.has_bloom
+    r = pf.ProfileRun(prof, pump_min=45.0, grid=tm.PowerGrid(0.0, 100.0, 2.0))
+    cmds = _times(r, 14.0, step=0.5)
+    assert cmds[0] == (0.0, 56.0)  # 20 % -> 45 + 0.2 x 55 = 56
+    assert (2.0, 0.0) in cmds  # a pause: pump off
+    assert (4.0, 46.0) in cmds  # 0 % = F (45), rounded UP on the grid
+    assert (6.0, 0.0) in cmds
+    ramp = [p for t, p in cmds if 8.0 <= t < 12.0]
+    # Out of the pause from F: linear in profile % 0 -> 100.
     assert ramp[0] == 46.0 and ramp == sorted(ramp) and all(p >= 46.0 for p in ramp)
+    r2 = pf.ProfileRun(prof, pump_min=45.0)
+    for t in (0.0, 2.0, 4.0, 6.0, 8.0, 10.0):
+        r2.update(t)
+    assert math.isclose(r2.command, 45.0 + 0.5 * 55.0, abs_tol=0.51)  # mid-ramp: 50 %
     assert cmds[-1][1] == 100.0
-    assert [p[2] for p in r.phases] == ["low", "off", "ramp", None]
-    assert [p[3] for p in r.phases] == [None, "duration", "duration", "duration"]
+    assert [p[2] for p in r.phases] == ["low", "off", "zero", "off2", "ramp", None]
     assert r.done and r.command == 100.0
+    # Without a measured F (0): 1:1.
+    r = pf.ProfileRun(prof, pump_min=0.0)
+    assert r.update(0.0) == 20.0
+
+
+def test_legacy_zero_is_pause_new_format_zero_is_pump_min() -> None:
+    legacy = _profile(_phase(pump=0, duration=2, name="bloom"), _phase(pump=100, duration=5))
+    old = pf.parse_profile(legacy)
+    assert old.phases[0].pause and old.has_bloom
+    # Converted: the pause object and the marker (export carries them).
+    out = old.to_json()
+    assert out["x_format"] == 2 and out["phases"][0]["pump"] == {"target": "pause"}
+    assert pf.parse_profile(out).phases[0].pause  # round trip
+    new = pf.parse_profile({**legacy, "x_format": 2})
+    assert not new.phases[0].pause and new.phases[0].power == 0.0 and not new.has_bloom
+    assert pf.parse_profile({**legacy, "x_format": 1}).phases[0].pause
+    for bad in (3, "2", True, None):
+        _, errors = pf.validate_profile({**legacy, "x_format": bad})
+        assert [e.path for e in errors] == ["x_format"], bad
+    # A pause object is accepted without the marker too.
+    p = pf.parse_profile(_profile(_phase(pump={"target": "pause"}, duration=2), _phase()))
+    assert p.phases[0].pause
+    # A power parameter fits a 0 % phase (new format), not a pause.
+    assert pf.param_field_fits(new.phases[0], "power")
+    assert not pf.param_field_fits(old.phases[0], "power")
+
+
+def test_flow_clamp_physical_pump_min() -> None:
+    """The flow controller works in physical % and is clamped to [F, 100]."""
+    prof = pf.parse_profile(_profile(_phase(pump={"target": "flow", "flow": 2.0}, duration=600)))
+    r = pf.ProfileRun(prof, pump_min=55.0, model=tm.ThrottleModel())
+    r.update(0.0, 0.0, 0.0, 100.0)
+    r.update(1.0, 5.0, 8.0, 100.0)
+    t = 2.0
+    for _ in range(40):
+        t += pf.FLOW_WAIT
+        r.update(t, 10.0, 8.0, r.command)
+    assert r.command == 55.0
 
 
 def test_transition_curves() -> None:
@@ -226,7 +293,7 @@ def test_transition_curves() -> None:
             _phase(pump=40, duration=1),
             _phase(pump=100, duration=20, transition={"type": kind, "duration": 4}),
         ))
-        r = pf.ProfileRun(prof, floor=0.0)
+        r = pf.ProfileRun(prof, pump_min=0.0)
         r.update(0.0)
         r.update(1.0)
         r.update(3.0)
@@ -238,7 +305,7 @@ def test_transition_curves() -> None:
 
 def test_exits_weight_flow_ratio_and_no_scale() -> None:
     prof = pf.builtin("soft_preinfusion")
-    r = pf.ProfileRun(prof, floor=40.0)
+    r = pf.ProfileRun(prof, pump_min=0.0)
     assert r.update(0.0, 0.0, 0.0) == 40.0
     assert r.update(3.0, 1.9, 0.6) is None
     r.update(3.5, 2.0, 0.7)  # weight >= 2 g: met, but must hold TARGET_HOLD
@@ -252,13 +319,13 @@ def test_exits_weight_flow_ratio_and_no_scale() -> None:
     r.update(7.2, 5.0, 1.5)
     assert math.isclose(r.command, 70.0, abs_tol=0.51)
     # A single vibration frame of 2.5 g never ends the fill.
-    r = pf.ProfileRun(prof, floor=40.0)
+    r = pf.ProfileRun(prof, pump_min=0.0)
     for i in range(40):
         t = i * 0.25
         r.update(t, 2.5 if i % 4 == 0 else 0.4, 0.0)
     assert r.index == 0
     # Without scale data the weight exit is skipped: the duration ends it.
-    r = pf.ProfileRun(prof, floor=40.0)
+    r = pf.ProfileRun(prof, pump_min=0.0)
     _times(r, 14.75)
     assert r.index == 0 and r.no_scale_skips > 0
     r.update(15.0)
@@ -345,28 +412,27 @@ def test_flow_phase_start_power() -> None:
         _phase(pump={"target": "flow", "flow": 2.0}, duration=30),
     ))
     # Not learned: the power before (80 %).
-    r = pf.ProfileRun(flow_prof, model=tm.ThrottleModel(), floor=30.0)
+    r = pf.ProfileRun(flow_prof, model=tm.ThrottleModel(), pump_min=0.0)
     r.update(0.0, 1.0, 3.0, 80.0)
     r.update(2.0, 5.0, 3.0, 80.0)
     assert r.index == 1 and r.command == 80.0
     # Learned (gamma 2, one step): g^-1(g(80) * 2 / 3) = 80 * sqrt(2/3).
     model = tm.ThrottleModel()
     model.gamma, model.count = 2.0, 1
-    r = pf.ProfileRun(flow_prof, model=model, floor=30.0)
+    r = pf.ProfileRun(flow_prof, model=model, pump_min=0.0)
     r.update(0.0, 1.0, 3.0, 80.0)
     assert r.update(2.0, 5.0, 3.0, 80.0) == round(80 * math.sqrt(2 / 3))
-    # After a 0 % bloom (no model): 100 %, reached over the transition.
+    # After a pause (no model): 100 %, reached over the transition, which
+    # starts at 0 % = F (1.0.0b2).
     bloom = pf.builtin("blooming")
-    r = pf.ProfileRun(bloom, floor=40.0, model=tm.ThrottleModel())
+    r = pf.ProfileRun(bloom, pump_min=40.0, model=tm.ThrottleModel())
     r.update(0.0, 0.0, 0.0)
     _times_from(r, 3.0, 4.0, weight=1.6, flow=0.3)  # first drops held 1 s
     assert r.command == 0.0 and r.index == 1
     r.update(34.0, 2.0, 0.1)
-    assert r.index == 2 and r.command == 0.0  # the ramp starts at 0 ...
-    r.update(34.25, 2.0, 0.1)
-    assert r.command == 40.0  # ... and is raised to the floor at once
+    assert r.index == 2 and r.command == 40.0  # the ramp starts at F
     r.update(36.5, 3.0, 0.5)
-    assert math.isclose(r.command, 50.0, abs_tol=0.51)
+    assert math.isclose(r.command, 70.0, abs_tol=0.51)  # half way, in profile %
     r.update(39.0, 4.0, 1.0)
     assert r.command == 100.0
     # The controller waits FLOW_WAIT after that change, then corrects.
@@ -377,7 +443,7 @@ def test_flow_phase_start_power() -> None:
 
 def test_flow_controller_holds_before_drops_and_bounds() -> None:
     prof = pf.parse_profile(_profile(_phase(pump={"target": "flow", "flow": 2.0}, duration=600)))
-    r = pf.ProfileRun(prof, floor=40.0, model=tm.ThrottleModel())
+    r = pf.ProfileRun(prof, pump_min=40.0, model=tm.ThrottleModel())
     assert r.update(0.0, 0.0, 0.0, 100.0) == 100.0
     # Vibration frames above 1.5 g that do not hold are no first drops.
     for i in range(20):
@@ -387,7 +453,9 @@ def test_flow_controller_holds_before_drops_and_bounds() -> None:
     assert r.update(10.5, 5.0, 8.0, 100.0) is None  # drops seen, not held yet
     new = r.update(11.5, 5.0, 8.0, 100.0)
     assert r.drop_t == 10.5
-    assert new == 100.0 - pf.FLOW_STEP_MAX  # bounded step
+    # Bounded step, in profile % (1.0.0b2): 100 - 15 points above F 40 =
+    # 40 + 0.85 x 60.
+    assert new == pf.pump_power(100.0 - pf.FLOW_STEP_MAX, 40.0) == 91.0
     assert r.update(11.6, 6.0, 8.0, 85.0) is None  # waits for the flow window
     # Never below the floor, never above 100.
     t = 11.5
@@ -400,7 +468,7 @@ def test_flow_controller_holds_before_drops_and_bounds() -> None:
         r.update(t, 10.0, 0.1, r.command)
     assert r.command == 100.0
     # Within the tolerance: no correction.
-    r2 = pf.ProfileRun(prof, floor=40.0)
+    r2 = pf.ProfileRun(prof, pump_min=40.0)
     r2.update(0.0, 0.0, 0.0)
     r2.update(4.0, 3.0, 2.0, 100.0)
     assert r2.update(5.0, 3.0, 2.0 + pf.FLOW_TOLERANCE * 0.9, 100.0) is None
@@ -408,10 +476,10 @@ def test_flow_controller_holds_before_drops_and_bounds() -> None:
 
 def test_after_last_phase_full_power_and_finish() -> None:
     prof = pf.parse_profile(_profile(_phase(pump=60, duration=3)))
-    r = pf.ProfileRun(prof, floor=40.0)
-    assert r.update(0.0) == 60.0
+    r = pf.ProfileRun(prof, pump_min=40.0)
+    assert r.update(0.0) == 76.0  # 40 + 0.6 x 60
     assert r.update(3.0) == 100.0 and r.done
-    r2 = pf.ProfileRun(prof, floor=40.0)
+    r2 = pf.ProfileRun(prof, pump_min=40.0)
     r2.update(0.0)
     r2.finish(1.2)
     assert r2.done and r2.phases[-1] == [1.2, 0, None, "end"]
@@ -422,11 +490,81 @@ def test_trace_thinned() -> None:
         _phase(pump=40, duration=1),
         _phase(pump=100, duration=600, transition={"type": "linear", "duration": 600}),
     ))
-    r = pf.ProfileRun(prof, floor=0.0, grid=tm.PowerGrid(0.0, 1000.0, 1.0))
+    r = pf.ProfileRun(prof, pump_min=0.0, grid=tm.PowerGrid(0.0, 1000.0, 1.0))
     _times(r, 600.0, step=0.5)
     assert len(r.trace) <= pf.ProfileRun.TRACE_MAX
     assert r.trace[0][1] == 40.0 and r.trace[-1][1] >= 99.9
     assert [p[0] for p in r.trace] == sorted(p[0] for p in r.trace)
+
+
+def test_pump_model_in_profile_percent() -> None:
+    """1.0.0b2 (U1): the pump model works in profile % (flow ~ 0 at F)."""
+    model = tm.ThrottleModel()
+    model.gamma = 2.0
+    # F = 0: exactly the model as before.
+    assert tm.model_power(model, 80.0, 0.5, 0.0, 15.0) == model.power_for(80.0, 0.5)
+    # F = 40: 70 % physical is 50 % profile; half the flow with gamma 2 is
+    # 50 x sqrt(0.5) profile %, mapped back.
+    got = tm.model_power(model, 70.0, 0.5, 40.0, 15.0)
+    assert math.isclose(got, pf.pump_power(50.0 * math.sqrt(0.5), 40.0))
+    # At F (0 %) the model cannot scale: a rise is a step, else F.
+    assert tm.model_power(model, 40.0, 2.0, 40.0, 15.0) == pf.pump_power(15.0, 40.0)
+    assert tm.model_power(model, 40.0, 0.5, 40.0, 15.0) == 40.0
+    # The flow phase's start power through the model, in profile %.
+    flow_prof = pf.parse_profile(_profile(
+        _phase(pump=50, duration=2),
+        _phase(pump={"target": "flow", "flow": 1.5}, duration=30),
+    ))
+    model.count = 1
+    r = pf.ProfileRun(flow_prof, model=model, pump_min=40.0)
+    r.update(0.0, 1.0, 3.0, 70.0)
+    new = r.update(2.0, 5.0, 3.0, 70.0)
+    assert new == round(pf.pump_power(50.0 * math.sqrt(0.5), 40.0))
+
+
+def test_pause_after_pause_stays_off() -> None:
+    """D1: a pause with a transition right after a pause: the pump stays
+    off (no ramp up to F)."""
+    prof = pf.parse_profile({**_profile(
+        _phase(pump=100, duration=2),
+        _phase(pump={"target": "pause"}, duration=3),
+        _phase(pump={"target": "pause"}, duration=3, transition={"type": "linear", "duration": 2}),
+        _phase(pump=100, duration=20),
+    ), "x_format": 2})
+    r = pf.ProfileRun(prof, pump_min=40.0)
+    cmds = _times(r, 9.0, step=0.25)
+    during = [p for t, p in cmds if 2.0 <= t < 8.0]
+    assert during == [0.0], cmds
+    # (c) A pump entity whose min is above 0 (10 of 100): "off" is its
+    # minimum; the second pause stays there too.
+    r = pf.ProfileRun(prof, pump_min=40.0, grid=tm.PowerGrid(10.0, 100.0, 1.0))
+    cmds = _times(r, 9.0, step=0.25)
+    during = [p for t, p in cmds if 2.0 <= t < 8.0]
+    assert during == [10.0], cmds
+
+
+def test_migration_keeps_unaffected_x_params() -> None:
+    """D2: converting a legacy 0 to a pause drops only the ``power``
+    parameters of that phase, not the profile's others."""
+    legacy = {
+        "label": "Alt", "phases": [
+            {"name": "a", "duration": 3, "pump": 100},
+            {"name": "b", "duration": 2, "pump": 0},
+            {"name": "c", "duration": 60, "pump": 80},
+        ],
+        "x_params": [
+            {"key": "p_a_power", "phase": 0, "field": "power"},
+            {"key": "p_b_power", "phase": 1, "field": "power"},
+            {"key": "p_b_duration", "phase": 1, "field": "duration"},
+            {"key": "p_c_power", "phase": 2, "field": "power"},
+        ],
+    }
+    p = pf.parse_profile(legacy)
+    assert p.x_params == ("p_a_power", "p_b_duration", "p_c_power")
+    lib = pf.ProfileLibrary()
+    lib.load({"user": [{**legacy, "x_id": "u1"}]})
+    assert lib.get("Alt").x_params == ("p_a_power", "p_b_duration", "p_c_power")
+    assert lib.format_migrated and not lib.params_dropped
 
 
 # ---------------------------------------------------- simulated shots
@@ -435,7 +573,12 @@ def test_trace_thinned() -> None:
 def _machines():
     for mname, machine in (("M1", MACHINE_1), ("M2", MACHINE_2)):
         for gname, grind in (("fine", FINE), ("coarse", COARSE)):
-            yield f"{mname}/{gname}", {**machine, **grind}
+            # 1.0.0b2: the simulated pump delivers nothing up to its pump
+            # minimum (the profile runs with that F), as the profile-%
+            # pump model assumes.
+            kw = {**machine, **grind}
+            kw.setdefault("dead_zone", kw.get("floor", 40.0))
+            yield f"{mname}/{gname}", kw
 
 
 def _phase_names(res) -> list:
@@ -475,11 +618,12 @@ def test_builtins_in_simulation() -> None:
 def test_soft_preinfusion_simulated() -> None:
     prof = pf.builtin("soft_preinfusion")
     for name, kw in _machines():
-        floor = kw.get("floor", 40.0)
+        floor = kw.get("floor", 40.0)  # the simulated pump minimum
         for seed in SEEDS:
             res = run_profile(Shot(seed=seed, **kw), prof)
             first = res.applied[0][1]
-            assert first == max(40.0, floor) or abs(first - 40.0) < 0.4, (name, first)
+            # 40 % of the usable range above F (on the pump's grid).
+            assert abs(first - pf.pump_power(40.0, floor)) < 2.1, (name, first)
             ends = [p for p in res.phases if p[2] == "brew"]
             assert ends and ends[0][3] == "volumetric", (name, res.phases)
             assert ends[0][0] < 15.0
@@ -493,9 +637,8 @@ def test_soft_preinfusion_simulated() -> None:
 
 def test_blooming_simulated() -> None:
     """Fine grind (60 g, so the controller has time): fill until the first
-    drops, 30 s at 0 %, ramp, then the flow settles near 2.2 g/s. Coarse:
-    the flow at the floor is above the target (the floor wins: the trace
-    ends at the floor)."""
+    drops, a 30 s pause, ramp, then the flow settles near 2.2 g/s. Coarse:
+    the ramp out of the pause starts at the pump minimum (0 % = F)."""
     prof = pf.builtin("blooming")
     for name, kw in _machines():
         for seed in SEEDS:
@@ -515,7 +658,7 @@ def test_blooming_simulated() -> None:
                 assert abs(mean - 2.2) < 0.4, (name, seed, mean)
             else:
                 floor = kw.get("floor", 40.0)
-                assert min(p for t, p in res.applied if t > phases[2][0]) <= floor + 1.0
+                assert min(p for t, p in res.applied if t >= phases[2][0]) <= floor + 1.0
 
 
 def test_allonge_simulated() -> None:
@@ -568,7 +711,7 @@ def test_flow_controller_stable_with_lag() -> None:
             for seed in (1, 2, 3):
                 shot = Shot(seed=seed, q_max=5.0, puck_p=1.55, first_drop=4.0,
                             target=500.0, max_time=60.0, pump_dead_time=lag - 0.5,
-                            pump_lag=0.5, gamma_true=gamma)
+                            pump_lag=0.5, gamma_true=gamma, dead_zone=40.0)
                 res = run_profile(shot, prof)
                 late = [f for t, f in res.flows if t > 35.0]
                 assert abs(statistics.mean(late) - 3.0) < 0.15, (lag, gamma, seed)
@@ -617,7 +760,7 @@ def test_observe_never_applies() -> None:
     full = run_profile(Shot(seed=2), pf.builtin("standard"))
     assert obs.applied == []
     assert obs.end == full.end  # the shot ran at 100 %
-    assert obs.trace[0][1] == 40.0  # what it would have set
+    assert obs.trace[0][1] == 64.0  # what it would have set: 40 % above F 40
 
 
 if __name__ == "__main__":

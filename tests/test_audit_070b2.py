@@ -79,7 +79,9 @@ async def _later(hass: HomeAssistant, seconds: float) -> None:
 
 
 def _brew_until(scale: Scale, weight_at_gap: float, flow: float = 2.0) -> None:
-    """Timer on, the cup fills at ``flow`` g/s up to ``weight_at_gap``."""
+    """The 18 g dose weighed (1.0.0b9: the target is ratio x dose), then
+    timer on, the cup fills at ``flow`` g/s up to ``weight_at_gap``."""
+    scale.weigh_dose(18.0)
     scale.status(DeviceState.TIMING)
     scale.timer_start = scale.clock.t
     seconds = weight_at_gap / flow + 2.0
@@ -202,7 +204,7 @@ async def test_b1_stopped_below_then_normal_shot_learns(
     await _stop_by_hand(hass, scale)
     scale.status(DeviceState.IDLE)
     scale.run(3, 0.0)
-    assert await _auto_shot(hass, scale, dose=None) is not None
+    assert await _auto_shot(hass, scale, dose=18.0) is not None
     assert len(calls) == 1
     assert [k for k, _ in events] == ["cut", "learned"]
     assert coord.autostop.last["clean_cut"] is True
@@ -463,12 +465,15 @@ async def test_b2_give_up_text_names_the_pump_only_with_one(
 
 
 async def test_b2_attempt_in_flight_at_the_window_end_decides(
-    hass: HomeAssistant, entry, no_ble, lovelace, tclock
+    hass: HomeAssistant, entry, no_ble, lovelace, tclock, monkeypatch
 ) -> None:
     """Fix round 2 (N2): the window ends while an attempt's call is still
-    running; that attempt succeeds -> ``cut``, no ``cut_failed``, no issue."""
+    running; that attempt succeeds -> ``cut``, no ``cut_failed``, no issue.
+    (1.0.0b9: a call counts as failed after CUT_CALL_TIMEOUT; raised here
+    so the attempt is still in flight at the window's end.)"""
     import asyncio
 
+    monkeypatch.setattr(autostop_mod, "CUT_CALL_TIMEOUT", 1000.0)
     await _setup_throttle(hass, entry)
     pump = Pump(hass)
     gate = asyncio.Event()
@@ -503,10 +508,11 @@ async def test_b2_attempt_in_flight_at_the_window_end_decides(
 
 
 async def test_b2_attempt_in_flight_at_the_window_end_fails_then_gives_up(
-    hass: HomeAssistant, entry, no_ble, lovelace, tclock
+    hass: HomeAssistant, entry, no_ble, lovelace, tclock, monkeypatch
 ) -> None:
     import asyncio
 
+    monkeypatch.setattr(autostop_mod, "CUT_CALL_TIMEOUT", 1000.0)
     await _setup_throttle(hass, entry)
     pump = Pump(hass)
     gate = asyncio.Event()
@@ -828,7 +834,7 @@ async def test_a6_reconfigure_moves_to_another_scale_and_keeps_everything(
 ) -> None:
     await _setup(hass, entry)
     coord = entry.runtime_data
-    coord.autostop.set_target(33.0)
+    coord.autostop.set_ratio(1.65)
     await coord.autostop.async_flush()
     old_entry_id = entry.entry_id
     ent_reg = er.async_get(hass)
@@ -856,7 +862,7 @@ async def test_a6_reconfigure_moves_to_another_scale_and_keeps_everything(
     assert [d.identifiers for d in devices] == [{(DOMAIN, new)}]
     coord = entry.runtime_data
     assert coord.address == new and entry.entry_id == old_entry_id
-    assert coord.autostop.target == 33.0  # the per-entry store is kept
+    assert coord.autostop.ratio == 1.65  # the per-entry store is kept
 
 
 async def test_a8_wall_clock_step_mid_brew_keeps_the_duration(

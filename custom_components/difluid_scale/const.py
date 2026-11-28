@@ -45,7 +45,7 @@ CONF_DOSE_MAX: Final = "dose_max"
 CONF_STABILITY_TOLERANCE: Final = "stability_tolerance"
 CONF_STABILITY_SECONDS: Final = "stability_seconds"
 CONF_DOSE_LOOKBACK: Final = "dose_lookback_minutes"
-# Adaptive stop: switch turned off when the target yield is reached (none =
+# Adaptive stop: switch turned off when the target is reached (none =
 # feature off). Not a brew threshold, so not in DEFAULT_OPTIONS.
 CONF_STOP_SWITCH: Final = "stop_switch"
 # Pump throttle (0.6.0): number entity (0-100 %) that sets the pump power
@@ -57,6 +57,23 @@ LEGACY_CONF_TARE_WINDOW: Final = "tare_window"
 # Bean profiles (options flow): list of {id, name, ratio, note}.
 CONF_BEANS: Final = "beans"
 BEAN_NONE: Final = "none"  # select option: no active bean
+# Grind setting (1.0.0b5): range and step of the "Grind setting" number,
+# set in the options flow (a definition the user changes on purpose; the
+# value itself is runtime state in the recipe store). Defaults: 0-100, 1.
+CONF_GRIND_MIN: Final = "grind_min"
+CONF_GRIND_MAX: Final = "grind_max"
+CONF_GRIND_STEP: Final = "grind_step"
+DEFAULT_GRIND_MIN: Final = 0.0
+DEFAULT_GRIND_MAX: Final = 100.0
+DEFAULT_GRIND_STEP: Final = 1.0
+# Most decimals a grind setting (and its step) keeps.
+GRIND_DECIMALS: Final = 3
+# Dose (1.0.0b8): step of the "Dose" number, the dose a brew gets when no
+# dose was weighed (range: CONF_DOSE_MIN/CONF_DOSE_MAX; the value itself is
+# runtime state in the recipe store).
+DOSE_STEP: Final = 0.5
+# Largest target ratio the "Target ratio" number allows (0 = off).
+TARGET_RATIO_MAX: Final = 5.0
 
 DEFAULT_OPTIONS: Final[dict[str, float]] = {
     CONF_TAIL_SECONDS: 3.0,
@@ -83,6 +100,9 @@ SWITCH_LATENCY_ISSUE_STREAK: Final = 3
 # bloom) / the pump entity's min is above 0 (it cannot be off).
 ISSUE_PROFILE_BLOOM_SCALE: Final = "profile_bloom_scale_auto_stop"
 ISSUE_PROFILE_BLOOM_PUMP: Final = "profile_bloom_pump_min"
+# Repair issue (1.0.0b2): mode throttle with the profile Target time, but the
+# pump minimum is not measured: the throttle only observes.
+ISSUE_PUMP_MIN_UNMEASURED: Final = "pump_minimum_not_measured"
 SIGNAL_BREWS_UPDATED: Final = f"{DOMAIN}_brews_updated_{{}}"  # .format(entry_id)
 SIGNAL_LIVE: Final = f"{DOMAIN}_live_{{}}"  # .format(entry_id)
 
@@ -97,8 +117,20 @@ STOP_STORAGE_VERSION: Final = 1
 # the integration instead of only in the number entities' restore state.
 # 1.3 (0.6.0): ``throttle`` (pump throttle settings, power model, its
 # learning journal, last result, last relay off).
-STOP_STORAGE_MINOR_VERSION: Final = 4
+# 1.5 (1.0.0b8): the phases' ``phase`` field (preinfusion/brew, a label
+# without effect) removed from the stored own profiles.
+# 1.6 (1.0.0b9): the fixed target yield removed from ``settings``.
+STOP_STORAGE_MINOR_VERSION: Final = 6
 STOP_STORAGE_KEY: Final = f"{DOMAIN}.stop_learning.{{}}"  # .format(entry_id)
+# Runtime state of the bean profiles (0.8.0b2): pump profile and ratio per
+# pump profile, by bean id - a file of its own (older versions rewrite the
+# stop learning store without unknown keys).
+BEANS_STORAGE_VERSION: Final = 1
+BEANS_STORAGE_KEY: Final = f"{DOMAIN}.beans.{{}}"  # .format(entry_id)
+# Recipes (0.9.0): named sets of bean, pump profile, ratio and the
+# profile's parameter values, and the chosen one - a file of their own.
+RECIPES_STORAGE_VERSION: Final = 1
+RECIPES_STORAGE_KEY: Final = f"{DOMAIN}.recipes.{{}}"  # .format(entry_id)
 
 # Brew tracker housekeeping while a brew is active (stall check, tail end,
 # parking backstop) and the live-data push cadence for the card.

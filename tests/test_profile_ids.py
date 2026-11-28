@@ -103,7 +103,7 @@ async def test_store_1_3_with_german_labels_migrates(
     hass: HomeAssistant, hass_storage: dict[str, Any], entry, no_ble, lovelace, tclock
 ) -> None:
     """A stop store written by 0.7.0b4 (1.3, active profile by its German
-    label): loaded with the id, written back as 1.4."""
+    label): loaded with the id, written back as 1.5 (1.0.0b8)."""
     await _setup_profiles(hass, entry, mode="observe")
     stop = entry.runtime_data.autostop
     data = stop._data_to_save()  # noqa: SLF001
@@ -119,9 +119,17 @@ async def test_store_1_3_with_german_labels_migrates(
     stop.async_schedule_save()
     await stop.async_flush()
     saved = hass_storage[key]
-    assert saved["minor_version"] == 4
+    assert saved["minor_version"] == 6
     assert saved["data"]["throttle"]["profiles"]["active"] == "lever"
-    assert saved["data"]["throttle"]["profiles"]["user"] == [MINE]
+    # 0.9.0: the stored definition carries the stable id (``x_id``).
+    user = saved["data"]["throttle"]["profiles"]["user"]
+    # 1.0.0b8 (1.4 -> 1.5): the phases' ``phase`` field is removed.
+    mine = {**MINE, "phases": [{k: v for k, v in p.items() if k != "phase"} for p in MINE["phases"]]}
+    assert any("phase" in p for p in MINE["phases"])
+    assert [{k: v for k, v in u.items() if k != "x_id"} for u in user] == [
+        {**mine, "x_format": 2}  # 1.0.0b2: the format marker
+    ]
+    assert user[0]["x_id"] == stop.throttle.profiles.library.get("Mein Profil").id
 
 
 async def test_entry_1_2_bean_profiles_migrate(
@@ -147,11 +155,15 @@ async def test_entry_1_2_bean_profiles_migrate(
     entry.add_to_hass(hass)
     hass.states.async_set(PLUG, "off", PLUG_ATTRS)
     await _setup(hass, entry)
-    assert entry.minor_version == 4  # and 1.3 -> 1.4 (0.7.0b6)
-    assert [b["profile"] for b in entry.options["beans"]] == ["soft_preinfusion", "target_time"]
-    assert [b["ratios"] for b in entry.options["beans"]] == [
+    # And 1.3 -> 1.4 (0.7.0b6), 1.4 -> 1.5 (0.8.0b2: profile and ratios in
+    # the integration's store).
+    assert entry.minor_version == 5
+    beans = entry.runtime_data.autostop.beans
+    assert [b["profile"] for b in beans] == ["soft_preinfusion", "target_time"]
+    assert [b["ratios"] for b in beans] == [
         {"soft_preinfusion": 2.0}, {"target_time": 2.2},
     ]
+    assert all("profile" not in b and "ratios" not in b for b in entry.options["beans"])
     assert [b["name"] for b in entry.options["beans"]] == ["Brasil", "Kenia"]
     await hass.services.async_call(
         "select", "select_option",

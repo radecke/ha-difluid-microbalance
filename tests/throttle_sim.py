@@ -72,6 +72,10 @@ class Shot:
     target: float = 40.0  # g, auto-stop target
     target_time: float = 30.0
     floor: float = 40.0
+    # The pump minimum the throttle's pump model refers to (1.0.0b2): 0 for
+    # this pump without a dead zone (``dead_zone``); the integration passes
+    # F as floor and pump minimum.
+    pump_min: float = 0.0
     step: float = 2.0  # pump entity 0-100 in this step
     grid: tuple[float, float, float] | None = None  # (min, max, step) instead
     apply: bool = True
@@ -121,6 +125,7 @@ def run(shot: Shot, stop_model=None, model=None) -> Result:
     throttle = tm.ShotThrottle(
         target_time=shot.target_time,
         floor=shot.floor,
+        pump_min=shot.pump_min,
         model=model,
         stop_model=stop,
         grid=grid,
@@ -238,6 +243,10 @@ class ProfileResult:
     weights: list[tuple[float, float]] = field(default_factory=list)
     run: object = None
     throttle: Result | None = None  # Zielzeit: the 0.6.0 throttle's result
+    # 1.0.0b4: the true cup weight at the end (cut or max_time; no drip
+    # after the cut is simulated) and the shot time it ended.
+    final_weight: float | None = None
+    stopped_at: float | None = None
 
 
 def run_profile(
@@ -247,6 +256,7 @@ def run_profile(
     stop_model=None,
     dose: float | None = 18.0,
     scale: bool = True,
+    stop_exits_end_shot: bool = False,
 ) -> ProfileResult:
     """One shot of ``profile`` on the simulated machine ``shot``.
 
@@ -255,7 +265,11 @@ def run_profile(
     0): updated with every accepted frame (weight, flow) and every TICK
     without one, its commands applied after the pump's dead time and lag
     like the throttle's. ``scale=False``: no scale data (time exits only;
-    the auto-stop cannot cut, the shot runs ``max_time``)."""
+    the auto-stop cannot cut, the shot runs ``max_time``).
+    ``stop_exits_end_shot`` (1.0.0b3): a stop switch is configured, the
+    last phase's stop exits do not end it (the integration passes it).
+    ``shot.target`` None or <= 0 (1.0.0b4: a profile stopped by hand, or
+    the auto-stop off): no cut, the shot runs ``max_time``."""
     if profile.throttle == pf.THROTTLE_TARGET_TIME:
         res = run(shot, stop_model=stop_model, model=model)
         return ProfileResult(end=res.end, trace=res.trace, throttle=res)
@@ -267,7 +281,9 @@ def run_profile(
         model = tm.ThrottleModel()
         model.gamma = shot.gamma_model
     grid = tm.PowerGrid(*(shot.grid or (0.0, 100.0, shot.step)))
-    prun = pf.ProfileRun(profile, floor=shot.floor, grid=grid, model=model, dose=dose)
+    kwargs = {"stop_exits_end_shot": True} if stop_exits_end_shot else {}
+    prun = pf.ProfileRun(profile, pump_min=shot.floor, grid=grid, model=model, dose=dose, **kwargs)
+    can_cut = shot.target is not None and shot.target > 0
     filt = sm.SampleFilter()
     est = sm.FlowEstimator()
     intervals = sm.IntervalEstimator()
@@ -326,7 +342,7 @@ def run_profile(
             flow = est.feed(ft, fw, shift)
             intervals.feed(ft)
             cut_flow = flow if sm.plausible_flow(flow) else 0.0
-            if est.residual() <= sm.CUT_RESIDUAL_MAX and stop.should_cut(
+            if can_cut and est.residual() <= sm.CUT_RESIDUAL_MAX and stop.should_cut(
                 fw, cut_flow, shot.target, intervals.lead
             ):
                 out.end = ft + shot.timer_offset
@@ -338,6 +354,8 @@ def run_profile(
         if out.end is not None:
             break
     prun.finish(out.end if out.end is not None else s)
+    out.final_weight = round(weight_true, 1)
+    out.stopped_at = round(out.end if out.end is not None else s, 2)
     out.trace = prun.trace
     out.phases = prun.phases
     return out

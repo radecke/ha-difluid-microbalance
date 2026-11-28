@@ -1,5 +1,5 @@
 """Selects: weight unit of the scale, active bean profile, pump throttle
-mode, active pump profile (0.7.0)."""
+mode, active pump profile (0.7.0), recipe (0.9.0)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any
 
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -16,6 +16,7 @@ from .const import BEAN_NONE, DOMAIN
 from .coordinator import DifluidConfigEntry
 from .entity import DifluidEntity, DifluidStopEntity, DifluidThrottleEntity
 from .profiles import LibraryError
+from .recipes import RECIPE_NONE, RecipeError
 from .protocol import CMD_SETTINGS_WEIGHT_UNIT, WeightUnit
 from .throttle_model import MODES
 
@@ -41,6 +42,8 @@ THROTTLE_MODE = SelectEntityDescription(
 
 PUMP_PROFILE = SelectEntityDescription(key="pump_profile", translation_key="pump_profile")
 
+RECIPE = SelectEntityDescription(key="recipe", translation_key="recipe")
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -55,6 +58,7 @@ async def async_setup_entry(
             DifluidBeanSelect(coordinator, BEAN),
             DifluidThrottleModeSelect(coordinator, THROTTLE_MODE),
             DifluidPumpProfileSelect(coordinator, PUMP_PROFILE),
+            DifluidRecipeSelect(coordinator, RECIPE),
         ]
     )
 
@@ -165,4 +169,86 @@ class DifluidPumpProfileSelect(DifluidThrottleEntity, SelectEntity):
                 translation_domain=DOMAIN,
                 translation_key=err.key,
                 translation_placeholders={"label": err.label},
+            ) from err
+
+
+class DifluidRecipeSelect(DifluidThrottleEntity, SelectEntity):
+    """Recipe (0.9.0): "none" or a recipe's name; integration state (the
+    recipes' own store). Choosing one applies it (bean, profile, ratio,
+    parameters); choosing the chosen one again discards changes by hand.
+
+    Attributes: ``modified`` (the settings differ from the chosen recipe),
+    ``modified_fields`` (which: "bean", "profile", "ratio" or a parameter
+    key such as "target_shot_time"), ``recipe_id``."""
+
+    _unrecorded_attributes = frozenset({"modified_fields", "recipe_id"})
+
+    def __init__(self, coordinator: Any, description: SelectEntityDescription) -> None:
+        """Initialize; the state is written only when it changes."""
+        super().__init__(coordinator, description)
+        self._written: tuple | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """Follow the throttle (parameters, profile), the auto-stop (bean,
+        ratio) and the recipes - writing only on a change."""
+        # Not DifluidThrottleEntity's listener: it writes on every notify.
+        await super(DifluidThrottleEntity, self).async_added_to_hass()
+        autostop = self.coordinator.autostop
+        self.async_on_remove(autostop.throttle.async_add_listener(self._maybe_write))
+        self.async_on_remove(autostop.async_add_listener(self._maybe_write))
+        self.async_on_remove(autostop.recipes.async_add_listener(self._maybe_write))
+
+    def _snapshot(self) -> tuple:
+        recipes = self.coordinator.autostop.recipes
+        return (
+            tuple(self.options),
+            self.current_option,
+            tuple(recipes.modified_fields()),
+        )
+
+    @callback
+    def async_write_ha_state(self) -> None:
+        """Write, remembering what was written."""
+        self._written = self._snapshot()
+        super().async_write_ha_state()
+
+    @callback
+    def _maybe_write(self) -> None:
+        recipes = self.coordinator.autostop.recipes
+        if self.hass is None or recipes.applying or self._snapshot() == self._written:
+            return
+        self.async_write_ha_state()
+
+    @property
+    def options(self) -> list[str]:
+        """"none" and the recipe names."""
+        return [RECIPE_NONE, *(r["name"] for r in self.coordinator.autostop.recipes.recipes)]
+
+    @property
+    def current_option(self) -> str:
+        """The chosen recipe's name, or "none"."""
+        recipe = self.coordinator.autostop.recipes.active
+        return recipe["name"] if recipe else RECIPE_NONE
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Whether (and where) the settings differ from the chosen recipe."""
+        recipes = self.coordinator.autostop.recipes
+        recipe = recipes.active
+        fields = recipes.modified_fields()
+        return {
+            "modified": bool(fields),
+            "modified_fields": fields,
+            "recipe_id": recipe["id"] if recipe else None,
+        }
+
+    async def async_select_option(self, option: str) -> None:
+        """Choose (and apply) a recipe, or none."""
+        try:
+            self.coordinator.autostop.recipes.select(option)
+        except RecipeError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key=err.key,
+                translation_placeholders=err.placeholders or None,
             ) from err

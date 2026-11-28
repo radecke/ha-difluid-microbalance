@@ -37,11 +37,11 @@ const CARD = path.join(here, "../custom_components/difluid_scale/www/difluid-bre
 await import(CARD);
 const Card = customElements.get("difluid-brew-card");
 const Feature = customElements.get("difluid-profile-preview");
-const { profilePreview, isProfileSelect } = Card.math;
+const { profilePreview, previewFlowLevel, previewArt, isProfileSelect } = Card.math;
 // Built-in definitions as the websocket sends them; test_profile_preview.py
 // checks the file against profiles.BUILTINS.
 const DEFS = JSON.parse(fs.readFileSync(path.join(here, "fixtures/profile_definitions.json"), "utf8"));
-const FLOOR = DEFS.floor;
+const FLOOR = DEFS.pump_min;
 // By their (German) display name, as the tests were written; the label is
 // the built-in's id (0.7.0b5).
 const byLabel = Object.fromEntries(DEFS.builtins.map((p) => [p.name, p]));
@@ -59,17 +59,17 @@ const tail = (prev) => prev.segments[prev.segments.length - 1];
   assert.equal(DEFS.builtins.length, 6);
   const target = DEFS.builtins.filter((p) => p.throttle === "target_time");
   assert.equal(target.length, 1);
-  assert.deepEqual(profilePreview(target[0], FLOOR), { kind: "target" });
+  assert.deepEqual(profilePreview(target[0]), { kind: "target" });
   // Renamed (another language): still recognised by its id.
-  assert.deepEqual(profilePreview({ ...target[0], label: "Target time" }, FLOOR), { kind: "target" });
-  assert.equal(profilePreview(null, FLOOR), null);
-  assert.equal(profilePreview({ label: "x", phases: [] }, FLOOR), null);
+  assert.deepEqual(profilePreview({ ...target[0], label: "Target time" }), { kind: "target" });
+  assert.equal(profilePreview(null), null);
+  assert.equal(profilePreview({ label: "x", phases: [] }), null);
   scenarios++;
 }
 
 // 2. Standard: constant 100 %, open end only (no defined length).
 {
-  const p = profilePreview(byLabel["Standard"], FLOOR);
+  const p = profilePreview(byLabel["Standard"]);
   assert.equal(p.kind, "graph");
   assert.equal(p.defined, 0);
   assert.equal(p.segments.length, 1);
@@ -81,15 +81,15 @@ const tail = (prev) => prev.segments[prev.segments.length - 1];
   scenarios++;
 }
 
-// 3. Sanfte Vorbrühung: 40 % (at least the floor) up to 15 s, dashed (2 g
-//    may end it earlier), then a 4 s linear ramp to 100 %, open end at 100;
+// 3. Sanfte Vorbrühung: 40 % (profile %) up to 15 s, solid although 2 g
+//    may end it earlier (1.0.0b5: power phases always solid), then a 4 s linear ramp to 100 %, open end at 100;
 //    its length is not fixed (the 2 g exit).
 {
-  const p = profilePreview(byLabel["Sanfte Vorbrühung"], FLOOR);
-  const pi = dashed(p);
-  assert.equal(pi.length, 1);
+  const p = profilePreview(byLabel["Sanfte Vorbrühung"]);
+  assert.equal(dashed(p).length, 0);
+  const pi = solid(p);
   assert.deepEqual(pi[0].pts, [[0, 100], [0, Math.max(FLOOR, 40)], [15, Math.max(FLOOR, 40)]]);
-  const ramp = solid(p)[0].pts;
+  const ramp = solid(p)[1].pts;
   assert.deepEqual(ramp[0], [15, Math.max(FLOOR, 40)]);
   assert.deepEqual(ramp[ramp.length - 1], [19, 100]);
   // Linear: the middle sample halfway.
@@ -101,18 +101,20 @@ const tail = (prev) => prev.segments[prev.segments.length - 1];
   scenarios++;
 }
 
-// 4. Blooming: fill at 100 % up to 12 s (dashed: 1.5 g ends it), pump off
-//    for 30 s (solid, an explicit 0 %), then the flow phase: its power is
-//    the controller's, an open range over the full height to the open end.
+// 4. Blooming: fill at 100 % up to 12 s (solid, although 1.5 g ends it), a pause
+//    for 30 s (1.0.0b2: its own segment, pump off, not a 0 % line), then
+//    the flow phase: its power is the controller's, an open range over the
+//    full height to the open end.
 {
-  const p = profilePreview(byLabel["Blooming"], FLOOR);
-  assert.equal(p.segments.length, 3);
-  const [fill, bloom, flow] = p.segments;
+  const p = profilePreview(byLabel["Blooming"]);
+  assert.equal(p.segments.length, 4);
+  const [fill, drop, bloom, flow] = p.segments;
   assert.equal(fill.type, "line");
-  assert.equal(fill.dashed, true);
+  assert.equal(fill.dashed, false);
   assert.deepEqual(fill.pts, [[0, 100], [0, 100], [12, 100]]);
-  assert.equal(bloom.dashed, false);
-  assert.deepEqual(bloom.pts, [[12, 100], [12, 0], [42, 0]]);
+  assert.deepEqual(drop.pts, [[12, 100], [12, 0]]);
+  assert.equal(bloom.type, "pause");
+  assert.deepEqual([bloom.t0, bloom.t1, bloom.dashed], [12, 42, false]);
   assert.equal(flow.type, "open");
   assert.equal(flow.fade, true);
   assert.equal(flow.t0, 42);
@@ -120,26 +122,26 @@ const tail = (prev) => prev.segments[prev.segments.length - 1];
   scenarios++;
 }
 
-// 5. Allongé: 100 % up to 12 s (dashed), then the flow phase as an open
+// 5. Allongé: 100 % up to 12 s (solid), then the flow phase as an open
 //    range — not a 100 % line like Standard.
 {
-  const p = profilePreview(byLabel["Allongé"], FLOOR);
+  const p = profilePreview(byLabel["Allongé"]);
   assert.deepEqual(p.segments[0].pts, [[0, 100], [0, 100], [12, 100]]);
-  assert.equal(p.segments[0].dashed, true);
+  assert.equal(p.segments[0].dashed, false);
   assert.equal(p.defined, 12);
   assert.equal(tail(p).type, "open");
   assert.equal(tail(p).t0, 12);
-  const std = profilePreview(byLabel["Standard"], FLOOR);
+  const std = profilePreview(byLabel["Standard"]);
   assert.notDeepEqual(p.segments.map((x) => x.type), std.segments.map((x) => x.type));
   scenarios++;
 }
 
-// 6. Hebel-Annäherung: 100 % up to 20 s (dashed), 8 s at 100 % (solid),
+// 6. Hebel-Annäherung: 100 % up to 20 s (solid), 8 s at 100 % (solid),
 //    a 20 s linear decline to 60 %, held as the open end.
 {
-  const p = profilePreview(byLabel["Hebel-Annäherung"], FLOOR);
+  const p = profilePreview(byLabel["Hebel-Annäherung"]);
   const [fill, peak, decline] = p.segments;
-  assert.equal(fill.dashed, true);
+  assert.equal(fill.dashed, false);
   assert.deepEqual(fill.pts[fill.pts.length - 1], [20, 100]);
   assert.equal(peak.dashed, false);
   assert.deepEqual(peak.pts[peak.pts.length - 1], [28, 100]);
@@ -150,19 +152,19 @@ const tail = (prev) => prev.segments[prev.segments.length - 1];
   scenarios++;
 }
 
-// 7. Imported profile: eased transitions, a ratio exit (dashed), a short
+// 7. Imported profile: eased transitions, a ratio exit (solid, 1.0.0b5), a short
 //    last phase whose transition is longer than the phase (cut at its end,
 //    like the engine), then full power as the open end; a floor of 0.
 {
   const imp = DEFS.imported;
-  const p = profilePreview(imp, 0);
+  const p = profilePreview(imp);
   const [pre, press, out] = p.segments;
   // ease-in-out 100 -> 20 over 3 s: halfway at 1.5 s.
   const half = pre.pts.find((q) => close(q[0], 1.5));
   assert.ok(half && close(half[1], 60), String(half));
   assert.deepEqual(pre.pts[pre.pts.length - 1], [8, 20]);
   assert.equal(pre.dashed, false);
-  assert.equal(press.dashed, true, "ratio target: may end before 10 s");
+  assert.equal(press.dashed, false, "ratio target: still solid (1.0.0b5)");
   // ease-out 20 -> 100 over 2 s: past halfway at 1 s (0.75).
   const q1 = press.pts.find((q) => close(q[0], 9));
   assert.ok(q1 && close(q1[1], 20 + 80 * 0.75), String(q1));
@@ -172,14 +174,16 @@ const tail = (prev) => prev.segments[prev.segments.length - 1];
   assert.equal(p.defined, 33);
   assert.deepEqual(tail(p).pts.slice(0, 2), [[33, 85], [33, 100]]);
   assert.equal(tail(p).dashed, false);
-  // With the default floor the 20 % phase runs at the floor.
-  const pf = profilePreview(imp, FLOOR);
-  assert.equal(pf.segments[0].pts[pf.segments[0].pts.length - 1][1], Math.max(FLOOR, 20));
+  // 1.0.0b2: the y axis is profile % (0 % = the pump minimum): the
+  // drawing takes no pump minimum, the 20 % phase stays at 20.
+  assert.equal(profilePreview.length, 1); // (profile, fullFlow = null)
+  const pf = profilePreview(imp);
+  assert.equal(pf.segments[0].pts[pf.segments[0].pts.length - 1][1], 20);
   scenarios++;
 }
 
 // 8. Uncertain length: a long non-last phase with a weight exit is drawn to
-//    its cap, dashed; only the last phase's long cap is an open end.
+//    its cap, solid (1.0.0b5); only the last phase's long cap is an open end.
 {
   const def = {
     label: "Lang", throttle: null,
@@ -189,9 +193,9 @@ const tail = (prev) => prev.segments[prev.segments.length - 1];
       { name: "B", duration: 120, power: 100, flow: null, transition: "instant", transition_duration: 0, targets: [] },
     ],
   };
-  const p = profilePreview(def, 0);
+  const p = profilePreview(def);
   assert.deepEqual(p.segments[0].pts, [[0, 100], [0, 50], [90, 50]]);
-  assert.equal(p.segments[0].dashed, true);
+  assert.equal(p.segments[0].dashed, false);
   assert.equal(p.defined, 90);
   assert.ok(close(p.tMax, 90 + 22.5));
   scenarios++;
@@ -208,7 +212,7 @@ const tail = (prev) => prev.segments[prev.segments.length - 1];
       { name: "P", duration: 20, power: 60, flow: null, transition: "linear", transition_duration: 3, targets: [] },
     ],
   };
-  const p = profilePreview(def, 0);
+  const p = profilePreview(def);
   assert.deepEqual(p.segments.map((x) => x.type), ["open", "open", "line", "line"]);
   assert.deepEqual([p.segments[0].t0, p.segments[0].t1], [0, 10]);
   assert.deepEqual([p.segments[1].t0, p.segments[1].t1], [10, 13]);
@@ -229,7 +233,7 @@ const RATIO = "number.scale_target_ratio";
 function makeHass({
   profile = "Blooming", numberState = "30", withNumber = true, entities,
   withStandard = true, standardState = "80", withRatio = false, ratioState = "2.8",
-  pumpControllable = true, autoStopTarget = true,
+  pumpControllable = true, autoStopTarget = true, fullFlow = null, revision = "",
 } = {}) {
   const calls = [];
   const ws = [];
@@ -244,6 +248,7 @@ function makeHass({
         attributes: {
           options: DEFS.builtins.map((p) => p.label), first_drop_deadline: null,
           pump_controllable: pumpControllable, auto_stop_target: autoStopTarget,
+          profile_revision: revision,
         },
       },
       [FLOOR_ENTITY]: { entity_id: FLOOR_ENTITY, state: String(FLOOR), attributes: {} },
@@ -253,8 +258,8 @@ function makeHass({
       const def = DEFS.builtins.find((p) => p.label === msg.label || p.name === msg.label);
       if (!def) throw { code: "not_found" };
       return {
-        entry_id: "e1", profile: def, floor: FLOOR,
-        floor_entity: FLOOR_ENTITY,
+        entry_id: "e1", profile: def, pump_min: FLOOR, full_flow: "fullFlow" in hass ? hass.fullFlow : fullFlow,
+        pump_min_entity: FLOOR_ENTITY,
         target_time_entity: withNumber ? NUMBER : null,
         standard_power_entity: withStandard ? STANDARD : null,
         ratio_entity: withRatio ? RATIO : null,
@@ -327,8 +332,10 @@ async function mount(hass) {
   assert.deepEqual(hass.ws[0], { type: "difluid_scale/profile", entity_id: SELECT, label: "Blooming", language: "en" });
   const html = el.shadowRoot.innerHTML;
   assert.match(html, /<svg/);
-  assert.match(html, /data-role="uncertain"/);
+  // 1.0.0b5: Blooming's fill (exit 1.5 g) is solid: no dashed power line.
+  assert.doesNotMatch(html, /data-role="uncertain"/);
   assert.match(html, /data-role="fixed"/);
+  assert.ok(![...html.matchAll(/<path [^>]*data-role="fixed"[^>]*>/g)].some((m) => /stroke-dasharray/.test(m[0])), "power lines solid");
   assert.match(html, /<g data-role="open-end" mask="url\(#difluid-fade-mask\)">/);
   assert.match(html, /fill="url\(#difluid-hatch\)"/);
   assert.match(html, /stroke="var\(--difluid-pump-color, var\(--yellow-color, #fdd835\)\)"/);
@@ -350,7 +357,7 @@ async function mount(hass) {
     ],
   };
   const h2 = makeHass({ profile: "Fest" });
-  h2.callWS = async (msg) => ({ profile: fixedDef, floor: 0, floor_entity: FLOOR_ENTITY, target_time_entity: NUMBER });
+  h2.callWS = async (msg) => ({ profile: fixedDef, pump_min: 0, pump_min_entity: FLOOR_ENTITY, target_time_entity: NUMBER });
   const el2 = await mount(h2);
   assert.doesNotMatch(el2.shadowRoot.innerHTML, /data-role="defined"|12 s</);
   scenarios++;
@@ -539,8 +546,8 @@ async function mount(hass) {
   el2.hass = lever;
   assert.equal(waiting.length, 2);
   const answer = (w) => w.resolve({
-    profile: DEFS.builtins.find((x) => x.name === w.msg.label), floor: FLOOR,
-    floor_entity: FLOOR_ENTITY, target_time_entity: NUMBER,
+    profile: DEFS.builtins.find((x) => x.name === w.msg.label), pump_min: FLOOR,
+    pump_min_entity: FLOOR_ENTITY, target_time_entity: NUMBER,
   });
   answer(waiting[1]); // Hebel first
   await flush();
@@ -557,9 +564,9 @@ async function mount(hass) {
 //     after a short last phase has no section; the end criteria (targets,
 //     duration; none for the open last phase's cap).
 {
-  const secs = (label) => profilePreview(byLabel[label], FLOOR).phases
+  const secs = (label) => profilePreview(byLabel[label]).phases
     .map((ph) => [ph.name, ph.t0, Math.round(ph.t1 * 100) / 100, ph.duration]);
-  const tMax = (label) => profilePreview(byLabel[label], FLOOR).tMax;
+  const tMax = (label) => profilePreview(byLabel[label]).tMax;
   assert.deepEqual(secs("Standard"), [["Bezug", 0, tMax("Standard"), null]]);
   assert.deepEqual(secs("Sanfte Vorbrühung"),
     [["Vorbrühung", 0, 15, 15], ["Bezug", 15, tMax("Sanfte Vorbrühung"), null]]);
@@ -568,15 +575,15 @@ async function mount(hass) {
   assert.deepEqual(secs("Allongé"), [["Füllen", 0, 12, 12], ["Fluss", 12, tMax("Allongé"), null]]);
   assert.deepEqual(secs("Hebel-Annäherung"),
     [["Füllen", 0, 20, 20], ["Spitze", 20, 28, 8], ["Abfall", 28, tMax("Hebel-Annäherung"), null]]);
-  assert.equal(profilePreview(byLabel["Zielzeit"], FLOOR).phases, undefined);
-  const imp = profilePreview(DEFS.imported, 0);
+  assert.equal(profilePreview(byLabel["Zielzeit"]).phases, undefined);
+  const imp = profilePreview(DEFS.imported);
   assert.deepEqual(imp.phases.map((ph) => [ph.name, ph.t0, ph.t1]),
     [["Pre", 0, 8], ["Druck", 8, 18], ["Ausklang", 18, 33]]);
   assert.ok(imp.tMax > 33, "the return to 100 % follows, unnamed");
   const noName = profilePreview({ label: "x", phases: [
     { duration: 5, power: 50, flow: null, transition: "instant", transition_duration: 0, targets: [] },
     { name: " ", duration: 120, power: 100, flow: null, transition: "instant", transition_duration: 0, targets: [] },
-  ] }, 0);
+  ] });
   assert.deepEqual(noName.phases.map((ph) => ph.name), ["Phase 1", "Phase 2"]);
   scenarios++;
 }
@@ -597,7 +604,7 @@ async function mount(hass) {
   const render = async (def, width = 340, language = "en") => {
     const h = makeHass({ profile: def.label });
     h.language = language;
-    h.callWS = async () => ({ profile: def, floor: FLOOR, floor_entity: FLOOR_ENTITY, target_time_entity: NUMBER });
+    h.callWS = async () => ({ profile: def, pump_min: FLOOR, pump_min_entity: FLOOR_ENTITY, target_time_entity: NUMBER });
     const el = new Feature();
     el._width = width;
     el.setConfig(Feature.getStubConfig());
@@ -632,7 +639,7 @@ async function mount(hass) {
       const full = await texts(byLabel[label], 1200);
       const chips = chipsOf(await render(byLabel[label], W));
       inside(chips, W);
-      const p = profilePreview(byLabel[label], FLOOR);
+      const p = profilePreview(byLabel[label]);
       const borders = [...p.phases.filter((ph) => !ph.open).map((ph) => ph.t1), p.tMax]
         .map((t) => 4 + (t / p.tMax) * (W - 8));
       for (const c of chips) {
@@ -646,7 +653,7 @@ async function mount(hass) {
   }
   // Positions: centred on the border where there is room.
   const bl = chipsOf(await render(byLabel["Blooming"], 1200));
-  const pb = profilePreview(byLabel["Blooming"], FLOOR);
+  const pb = profilePreview(byLabel["Blooming"]);
   const xs = (p, t) => 4 + (t / p.tMax) * (340 - 8);
   const xw = (p, t) => 4 + (t / p.tMax) * (1200 - 8);
   assert.ok(close(bl[0].left + bl[0].width / 2, xw(pb, 12), 0.1));
@@ -655,7 +662,7 @@ async function mount(hass) {
   // No auto-stop target: no end chip (the shot ends by hand).
   const noTarget = async (def) => {
     const h = makeHass({ profile: def.label, autoStopTarget: false });
-    h.callWS = async () => ({ profile: def, floor: FLOOR, floor_entity: FLOOR_ENTITY, auto_stop_target: false });
+    h.callWS = async () => ({ profile: def, pump_min: FLOOR, pump_min_entity: FLOOR_ENTITY, auto_stop_target: false });
     const el = new Feature();
     el._width = 1200;
     el.setConfig(Feature.getStubConfig());
@@ -666,7 +673,10 @@ async function mount(hass) {
   };
   assert.deepEqual(await noTarget(byLabel["Blooming"]), ["1.5 g / 12 s", "30 s"]);
   // Imported: fixed phases with their duration, the ratio exit "1 : x".
-  assert.deepEqual(await texts(DEFS.imported, 1200), ["8 s", "1 : 1 / 10 s", "15 s", "Target weight"]);
+  // 1.0.0b4: it has no stop exit (manual_stop): stopped by hand, no
+  // "Target weight" end chip although the auto-stop has a target.
+  assert.deepEqual(await texts(DEFS.imported, 1200), ["8 s", "1 : 1 / 10 s", "15 s"]);
+  assert.deepEqual(await texts({ ...DEFS.imported, manual_stop: false }, 1200), ["8 s", "1 : 1 / 10 s", "15 s", "Target weight"]);
   // Exits of every kind and direction; an open last phase's own exit;
   // flow values with the decimals they have (2.25, not 2.3).
   const exits = { label: "Exits", throttle: null, phases: [
@@ -912,7 +922,7 @@ async function mount(hass) {
   // Phase names come from the integration (translated there).
   const enDef = { ...byLabel["Blooming"], phases: byLabel["Blooming"].phases.map((ph, i) => ({ ...ph, name: ["Fill", "Bloom", "Flow"][i] })) };
   const h = makeHass({ profile: "Blooming" });
-  h.callWS = async () => ({ profile: enDef, floor: FLOOR, floor_entity: FLOOR_ENTITY, auto_stop_target: true });
+  h.callWS = async () => ({ profile: enDef, pump_min: FLOOR, pump_min_entity: FLOOR_ENTITY, auto_stop_target: true });
   const ee = new Feature();
   ee._width = 600;
   ee.setConfig(Feature.getStubConfig());
@@ -955,6 +965,377 @@ async function mount(hass) {
   assert.match(html, /\.number\.compact \{ width: 156px; height: 32px; flex: none; \}/);
   assert.match(html, /<span class="row-label">Pump power<\/span>/);
   assert.match(html, /<span class="row-label">Brew Ratio<\/span>/);
+  scenarios++;
+}
+
+// 23. Flow at 100 % (1.0.0): with it a flow phase sits at flow / it on the
+//     power axis and the transitions into and out of it are drawn by type
+//     and duration; without it, as before (full height, not drawn).
+{
+  const def = {
+    label: "x", phases: [
+      { name: "a", duration: 10, power: 100, flow: null, transition: "instant", transition_duration: 0, targets: [] },
+      { name: "b", duration: 20, power: null, flow: 2, transition: "ease-in", transition_duration: 4, targets: [] },
+      { name: "c", duration: 10, power: 60, flow: null, transition: "linear", transition_duration: 5, targets: [] },
+    ],
+  };
+  const raw = profilePreview(def);
+  assert.equal(raw.segments[1].type, "open");
+  assert.equal(raw.segments[1].level, undefined); // full height
+  assert.deepEqual([raw.segments[1].t0, raw.segments[1].t1], [10, 30]); // its transition is not drawn
+  // c starts from an unknown power: its transition is an open range.
+  assert.equal(raw.segments[2].type, "open");
+  const cal = profilePreview(def, 4);
+  const [a, into, b, out] = cal.segments;
+  assert.equal(a.type, "line");
+  // power -> flow: an ease-in curve from 100 % to 50 % (2 of 4 g/s) over 4 s.
+  assert.equal(into.type, "line");
+  assert.deepEqual(into.pts[0], [10, 100]);
+  assert.deepEqual(into.pts[into.pts.length - 1], [14, 50]);
+  assert.ok(Math.abs(into.pts[6][1] - (100 - 50 * 0.25)) < 1e-9, "ease-in halfway: 25 % of the way");
+  assert.equal(b.type, "open");
+  assert.deepEqual([b.t0, b.t1, b.level, b.flow], [14, 30, 50, 2]);
+  // flow -> power: a linear ramp from 50 % to 60 % over 5 s.
+  assert.equal(out.type, "line");
+  assert.deepEqual(out.pts[0], [30, 50]);
+  assert.ok(out.pts.some((p) => p[0] === 35 && p[1] === 60));
+  // 1.0.0b2 (U1): profile %, flow / full x 100, whatever the pump minimum
+  // (the pump model is in profile % too: no flow at 0 % = F).
+  const slow = profilePreview({ ...def, phases: [def.phases[0], { ...def.phases[1], flow: 0.5 }] }, 4);
+  assert.equal(slow.segments.find((x) => x.type === "open" && !x.fade).level, 12.5);
+  const mid = profilePreview({ ...def, phases: [def.phases[0], { ...def.phases[1], flow: 3 }] }, 4);
+  assert.equal(mid.segments.find((x) => x.type === "open" && !x.fade).level, 75);
+  assert.equal(previewFlowLevel(2, 4), 50);
+  assert.equal(previewFlowLevel(9, 4), 100);
+  // Capped at 100 %.
+  const fast = profilePreview({ ...def, phases: [def.phases[0], { ...def.phases[1], transition: "instant", flow: 9 }] }, 4);
+  assert.equal(fast.segments.find((x) => x.type === "open" && !x.fade).level, 100);
+  // An instant change into a flow phase is a step.
+  const step = profilePreview({ ...def, phases: [def.phases[0], { ...def.phases[1], transition: "instant" }] }, 4);
+  assert.deepEqual(step.segments[1].pts, [[10, 100], [10, 50]]);
+  // Rendered: the area from the axis up to its level, the level line, the
+  // target flow label; the feature refetches when the revision changes.
+  const hass = makeHass({ profile: "Blooming", fullFlow: 4.4, revision: "r1" });
+  const el = await mount(hass);
+  let html = el.shadowRoot.innerHTML;
+  assert.match(html, /<g data-role="open-end" data-level="50.0" mask=/); // 2.2 of 4.4 g/s
+  assert.match(html, /data-role="flow-level"/);
+  assert.deepEqual([...html.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]), ["2.2 g/s"]);
+  hass.fullFlow = null;
+  hass.states[SELECT] = { ...hass.states[SELECT], attributes: { ...hass.states[SELECT].attributes, profile_revision: "r1-x" } };
+  el.hass = { ...hass };
+  await flush();
+  html = el.shadowRoot.innerHTML;
+  assert.doesNotMatch(html, /data-level=/);
+  assert.equal(hass.ws.length, 2);
+  scenarios++;
+}
+
+// 24. 1.0.0b2: a pause (pump off) is its own segment, drawn apart from a
+//     0 % line (the pump minimum): dotted, no fill; a transition into it
+//     runs to 0 % first, one out of it starts at 0 %.
+{
+  const def = {
+    label: "p", phases: [
+      { name: "a", duration: 10, power: 80, flow: null, transition: "instant", transition_duration: 0, targets: [] },
+      { name: "z", duration: 5, power: 0, pause: false, flow: null, transition: "instant", transition_duration: 0, targets: [] },
+      { name: "off", duration: 10, power: 0, pause: true, flow: null, transition: "linear", transition_duration: 4, targets: [] },
+      { name: "b", duration: 10, power: 100, flow: null, transition: "linear", transition_duration: 4, targets: [] },
+    ],
+  };
+  const p = profilePreview(def);
+  const types = p.segments.map((x) => x.type);
+  assert.deepEqual(types.filter((t) => t === "pause").length, 1);
+  const zero = p.segments.find((x) => x.type === "line" && x.pts.some((q) => q[0] === 15 && q[1] === 0));
+  assert.ok(zero, "the 0 % phase is a line at 0 (the pump minimum)");
+  const into = p.segments[types.indexOf("pause") - 1];
+  assert.deepEqual(into.pts[into.pts.length - 1], [19, 0]); // ramp to 0 % over 4 s
+  const pause = p.segments.find((x) => x.type === "pause");
+  assert.deepEqual([pause.t0, pause.t1], [19, 25]);
+  const out = p.segments[types.indexOf("pause") + 1];
+  assert.deepEqual(out.pts[0], [25, 0]); // out of the pause from 0 %
+  assert.ok(out.pts.some((q) => q[0] === 27 && close(q[1], 50)));
+  const art = previewArt(p, { x: (t) => t, y: (v) => 100 - v, top: 0, bottom: 100, H: 100, num: String });
+  const g = art.marks.match(/<g data-role="pause">(.*?)<\/g>/);
+  assert.ok(g, "pause group");
+  assert.doesNotMatch(g[1], /fill="(?!none)/); // no fill
+  assert.match(g[1], /stroke-dasharray="1 4"/); // dotted on the axis
+  assert.doesNotMatch(art.marks.replace(g[0], ""), /stroke-dasharray="1 4"/); // the 0 % line is solid
+  assert.doesNotMatch(art.marks, /#[0-9a-f]{3,6}"/i); // colours come from tokens only
+  // A pause as the open last phase fades out as a pause.
+  const lastPause = profilePreview({ label: "q", phases: [def.phases[0], { ...def.phases[2], duration: 120, transition: "instant" }] });
+  assert.equal(lastPause.segments[lastPause.segments.length - 1].type, "pause");
+  assert.equal(lastPause.segments[lastPause.segments.length - 1].fade, true);
+  scenarios++;
+}
+
+// 24b. D1: a pause right after a pause (with a transition) stays off: no
+//      ramp; a pause with exits is drawn dashed (may end early); a very
+//      short pause keeps a visible width.
+{
+  const def = {
+    label: "pp", phases: [
+      { name: "a", duration: 10, power: 100, flow: null, transition: "instant", transition_duration: 0, targets: [] },
+      { name: "p1", duration: 5, power: 0, pause: true, flow: null, transition: "instant", transition_duration: 0, targets: [] },
+      { name: "p2", duration: 5, power: 0, pause: true, flow: null, transition: "linear", transition_duration: 3,
+        targets: [{ type: "volumetric", operator: "gte", value: 2 }] },
+      { name: "b", duration: 120, power: 100, flow: null, transition: "instant", transition_duration: 0, targets: [] },
+    ],
+  };
+  const p = profilePreview(def);
+  const pauses = p.segments.filter((x) => x.type === "pause");
+  assert.deepEqual(pauses.map((x) => [x.t0, x.t1, x.dashed]), [[10, 15, false], [15, 20, true]]);
+  // Nothing between the two pauses (no ramp line at 15-18 s).
+  assert.ok(!p.segments.some((x) => x.type === "line" && x.pts.some((q) => q[0] > 15 && q[0] < 20)));
+  const art = previewArt(p, { x: (t) => t * 2, y: (v) => 100 - v, top: 0, bottom: 100, H: 100, num: String });
+  assert.match(art.marks, /<g data-role="pause" data-uncertain="true">.*stroke-dasharray="4 3"/);
+  const short = profilePreview({ label: "s", phases: [def.phases[0], { ...def.phases[1], duration: 0.2 }, def.phases[3]] });
+  const sa = previewArt(short, { x: (t) => t, y: (v) => 100 - v, top: 0, bottom: 100, H: 100, num: String });
+  const w = Number(sa.marks.match(/<g data-role="pause"><rect x="[\d.-]+" y="[\d.]+" width="([\d.]+)"/)[1]);
+  assert.ok(w >= 6, String(w));
+  scenarios++;
+}
+
+// 25. 1.0.0b2: an open last phase's exits are shown at the end of the
+//     drawing, with and without an auto-stop target (the target weight
+//     only with one). The device case: a copied Blooming with ratio >= 2.7
+//     on its open flow phase.
+{
+  const def = { ...byLabel["Blooming"], label: "Blooming Ratio", builtin: false };
+  def.phases = def.phases.map((ph, i) => (i === 2 ? { ...ph, targets: [{ type: "ratio", operator: "gte", value: 2.7 }] } : ph));
+  const chipsOf = (html) => [...html.matchAll(
+    /<span class="chip" data-role="chip" style="left: ([\d.]+)px; width: ([\d.]+)px">([^<]*)<\/span>/g,
+  )].map((m) => ({ text: m[3] }));
+  const end = async (target) => {
+    const h = makeHass({ profile: def.label, autoStopTarget: target });
+    h.callWS = async () => ({ profile: def, pump_min: 0, pump_min_entity: FLOOR_ENTITY, auto_stop_target: target });
+    const el = new Feature();
+    el._width = 1200;
+    el.setConfig(Feature.getStubConfig());
+    el.hass = h;
+    el.context = { entity_id: SELECT };
+    await flush();
+    return chipsOf(el.shadowRoot.innerHTML).map((c) => c.text);
+  };
+  // 1.0.0b3: the server marks that exit as the shot's end (stop_exits):
+  // with an auto-stop target the end chip is that target, not the generic
+  // target weight; without one the exit stays the phase's own chip.
+  def.stop_exits = [{ type: "ratio", value: 2.7 }];
+  assert.deepEqual(await end(false), ["1.5 g / 12 s", "30 s", "1 : 2.7"]);
+  assert.deepEqual(await end(true), ["1.5 g / 12 s", "30 s", "Target 1 : 2.7"]);
+  scenarios++;
+}
+
+// 26. 1.0.0b3: a profile whose last phase ends the shot (weight or ratio
+//     exit): a read-only row "Target 1 : 2.7 (from profile)" instead of
+//     the Brew Ratio row (no − / +, no set_value), localised; weight and
+//     both; the same height as with the ratio row; derived from the last
+//     phase when the definition has no stop_exits (older server).
+{
+  const base = { ...byLabel["Blooming"], label: "Blooming Ratio", builtin: false };
+  base.phases = base.phases.map((ph, i) => (i === 2 ? { ...ph, targets: [{ type: "ratio", operator: "gte", value: 2.7 }] } : ph));
+  const show = async (def, language = "en", { target = true, keys = [], modified = [], width = 320 } = {}) => {
+    const h = makeHass({ profile: def.label, withRatio: true, autoStopTarget: target });
+    h.language = language;
+    h.states["select.scale_recipe"] = {
+      entity_id: "select.scale_recipe", state: "R",
+      attributes: { modified: modified.length > 0, modified_fields: modified },
+    };
+    h.entities = {
+      [SELECT]: { ...h.entities[SELECT], device_id: "d1" },
+      "select.scale_recipe": { entity_id: "select.scale_recipe", platform: "difluid_scale", translation_key: "recipe", device_id: "d1" },
+    };
+    h.callWS = async () => ({
+      profile: def, pump_min: 0, pump_min_entity: FLOOR_ENTITY, ratio_entity: RATIO, auto_stop_target: target,
+      stop_param_keys: keys,
+    });
+    if (width !== 320) {
+      const el = new Feature();
+      el._width = width;
+      el.setConfig(Feature.getStubConfig());
+      el.hass = h;
+      el.context = { entity_id: SELECT };
+      await flush();
+      return { el, h, html: el.shadowRoot.innerHTML };
+    }
+    const el = await mount(h);
+    return { el, h, html: el.shadowRoot.innerHTML };
+  };
+  const text = (html) => {
+    const m = /<div class="row stop" data-role="stop-row">([\s\S]*?)<\/div>/.exec(html);
+    return m ? m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() : null;
+  };
+  let r = await show({ ...base, stop_exits: [{ type: "ratio", value: 2.7 }] });
+  assert.equal(text(r.html), "Target 1 : 2.7 (from profile)");
+  assert.doesNotMatch(r.html, /data-role="ratio-row"|data-target="ratio"/);
+  r.el._step(1, "ratio");
+  assert.equal(r.h.calls.length, 0, "read-only");
+  // Same height as the graph with the Brew Ratio row.
+  const withRatio = await mount(makeHass({ profile: "Blooming", withRatio: true }));
+  assert.equal(r.el._lastHeight, withRatio._lastHeight);
+  // German: decimal comma.
+  r = await show({ ...base, stop_exits: [{ type: "ratio", value: 2.7 }] }, "de");
+  assert.equal(text(r.html), "Ziel 1 : 2,7 (aus Profil)");
+  // Weight; both.
+  r = await show({ ...base, stop_exits: [{ type: "volumetric", value: 40 }] });
+  assert.equal(text(r.html), "Target 40 g (from profile)");
+  r = await show({ ...base, stop_exits: [{ type: "ratio", value: 2.7 }, { type: "volumetric", value: 45 }] });
+  assert.equal(text(r.html), "Target 1 : 2.7 or 45 g (from profile)");
+  // An older server (no stop_exits): from the last phase's ≥ exits.
+  const old = { ...base };
+  delete old.stop_exits;
+  r = await show(old);
+  assert.equal(text(r.html), "Target 1 : 2.7 (from profile)");
+  // Fix round 1: without an auto-stop target (no stop switch) the exit
+  // ends only the phase: the normal Brew Ratio row.
+  r = await show({ ...base, stop_exits: [{ type: "ratio", value: 2.7 }] }, "en", { target: false });
+  assert.equal(text(r.html), null);
+  assert.match(r.html, /data-role="ratio-row"/);
+  // A chosen recipe that differs in the exit's value marks the row.
+  r = await show({ ...base, stop_exits: [{ type: "ratio", value: 2.7 }] }, "en", { keys: ["p_flow_exit1"], modified: ["p_flow_exit1"] });
+  assert.match(r.html, /<div class="row stop modified" data-role="stop-row" data-modified="true"/);
+  r = await show({ ...base, stop_exits: [{ type: "ratio", value: 2.7 }] }, "en", { keys: ["p_flow_exit1"], modified: ["bean"] });
+  assert.match(r.html, /<div class="row stop" data-role="stop-row">/);
+  // Low Contact (live): a closed last phase (60 s) with ratio ≥ 3: the
+  // target goes into that phase's chip, at ~400 px too (it was dropped as
+  // an end chip next to "60 s").
+  const low = {
+    label: "Low Contact", builtin: false, throttle: null,
+    phases: [
+      { name: "Füllen", duration: 3, power: 100, pause: false, flow: null, transition: "instant", transition_duration: 0, targets: [] },
+      { name: "Bloom", duration: 2, power: 0, pause: true, flow: null, transition: "instant", transition_duration: 0, targets: [] },
+      { name: "Bezug", duration: 60, power: 100, pause: false, flow: null, transition: "instant", transition_duration: 0, targets: [{ type: "ratio", operator: "gte", value: 3 }] },
+    ],
+    stop_exits: [{ type: "ratio", value: 3 }],
+  };
+  const chipTexts = (html) => [...html.matchAll(/<span class="chip" data-role="chip"[^>]*>([^<]*)<\/span>/g)].map((m) => m[1]);
+  for (const width of [400, 1200]) {
+    r = await show(low, "en", { width });
+    assert.ok(chipTexts(r.html).includes("Target 1 : 3 / 60 s"), `${width}: ${chipTexts(r.html).join(" | ")}`);
+  }
+  r = await show(low, "en", { width: 1200, target: false });
+  assert.ok(chipTexts(r.html).includes("1 : 3 / 60 s"), chipTexts(r.html).join(" | "));
+  // No stop exit (an lte exit): the Brew Ratio row as before.
+  const lte = { ...base, stop_exits: [] };
+  r = await show(lte);
+  assert.equal(text(r.html), null);
+  assert.match(r.html, /data-role="ratio-row"/);
+  // Theme tokens only in the new styles.
+  const styles = Feature.styles || "";
+  const stopRules = styles.split("\n").filter((l) => /\.stop-(value|from)/.test(l));
+  assert.equal(stopRules.length, 2);
+  for (const rule of stopRules) {
+    assert.doesNotMatch(rule, /#[0-9a-f]{3,6}\b|rgba?\(/i, rule);
+  }
+  // The pure helpers.
+  const { stopExits, stopTargetText, previewChipItems } = Card.math;
+  assert.deepEqual(stopExits({ phases: [{ targets: [{ type: "flow", value: 2 }] }, { targets: [{ type: "volumetric", operator: "lte", value: 9 }, { type: "volumetric", value: 36 }] }] }), [{ type: "volumetric", value: 36 }]);
+  assert.equal(stopTargetText([{ type: "ratio", value: 3 }], (v) => String(v), "or"), "1 : 3");
+  const items = previewChipItems(
+    { tMax: 10, phases: [{ t1: 5, targets: [], duration: 5 }, { t1: 10, open: true, targets: [{ type: "ratio", operator: "gte", value: 2.7 }, { type: "flow", operator: "lte", value: 1 }] }] },
+    (t) => t * 10,
+    { criteria: (ph) => ph.targets.map((t) => `${t.type}`).concat(ph.duration ? [`${ph.duration} s`] : []), target: true, stop: [{ type: "ratio", value: 2.7 }], targetWeight: "TW", stopText: () => "Target 1 : 2.7" },
+  );
+  assert.deepEqual(items.map((i) => i.parts), [["5 s"], ["flow", "Target 1 : 2.7"]]);
+  const closed = previewChipItems(
+    { tMax: 12, phases: [{ t1: 5, targets: [], duration: 5 }, { t1: 10, targets: [{ type: "ratio", operator: "gte", value: 3 }], duration: 5 }] },
+    (t) => t * 10,
+    { criteria: (ph) => ph.targets.map((t) => `${t.type}`).concat([`${ph.duration} s`]), target: true, stop: [{ type: "ratio", value: 3 }], targetWeight: "TW", stopText: () => "Target 1 : 3" },
+  );
+  assert.deepEqual(closed.map((i) => i.parts), [["5 s"], ["Target 1 : 3", "5 s"]]);
+  scenarios++;
+}
+
+// 28. 1.0.0b4: an own profile without a stop exit is stopped by hand
+//     (``manual_stop``): a read-only "Manual" row in place of the Brew
+//     Ratio row (localised, styled as the target row, same height), no
+//     "Target weight" chip even while the auto-stop has a target (the
+//     select attribute says true for another reason), no − / + calls.
+{
+  const soup = {
+    label: "Soup", builtin: false, throttle: null, manual_stop: true, stop_exits: [],
+    phases: [
+      { name: "Sättigen", duration: 4, power: 100, pause: false, flow: null, transition: "instant", transition_duration: 0, targets: [] },
+      { name: "Pause", duration: 2, power: 0, pause: true, flow: null, transition: "instant", transition_duration: 0, targets: [] },
+      { name: "Bezug", duration: 60, power: 100, pause: false, flow: null, transition: "instant", transition_duration: 0, targets: [] },
+    ],
+  };
+  const show = async (def, language = "en", target = true) => {
+    const h = makeHass({ profile: def.label, withRatio: true, autoStopTarget: target });
+    h.language = language;
+    h.callWS = async () => ({
+      profile: def, pump_min: 0, pump_min_entity: FLOOR_ENTITY, ratio_entity: RATIO, auto_stop_target: target,
+    });
+    const el = new Feature();
+    el._width = 1200;
+    el.setConfig(Feature.getStubConfig());
+    el.hass = h;
+    el.context = { entity_id: SELECT };
+    await flush();
+    return { el, h, html: el.shadowRoot.innerHTML };
+  };
+  const row = (html) => {
+    const m = /<div class="row stop" data-role="manual-row">([\s\S]*?)<\/div>/.exec(html);
+    return m ? m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() : null;
+  };
+  const chipTexts = (html) => [...html.matchAll(/<span class="chip" data-role="chip"[^>]*>([^<]*)<\/span>/g)].map((m) => m[1]);
+  let r = await show(soup);
+  assert.equal(row(r.html), "Manual");
+  assert.doesNotMatch(r.html, /data-role="ratio-row"|data-role="stop-row"/);
+  assert.ok(!chipTexts(r.html).includes("Target weight"), chipTexts(r.html).join(" | "));
+  assert.doesNotMatch(r.html, /Target weight|Zielgewicht/);
+  r.el._step(1, "ratio");
+  assert.equal(r.h.calls.length, 0, "read-only");
+  const withRatio = await mount(makeHass({ profile: "Blooming", withRatio: true }));
+  r.el._width = withRatio._width;
+  assert.equal(r.el._heightOf(r.el._view()), withRatio._heightOf(withRatio._view()), "same height as the ratio row");
+  r = await show(soup, "de");
+  assert.equal(row(r.html), "Manuell");
+  assert.doesNotMatch(r.html, /Zielgewicht/);
+  // Without a stop switch too: no Brew Ratio applies to it.
+  r = await show(soup, "en", false);
+  assert.equal(row(r.html), "Manual");
+  // The same course as a built-in-like profile (no manual_stop): the
+  // Brew Ratio row and the "Target weight" chip as before.
+  r = await show({ ...soup, manual_stop: false });
+  assert.equal(row(r.html), null);
+  assert.match(r.html, /data-role="ratio-row"/);
+  assert.ok(chipTexts(r.html).includes("Target weight"), chipTexts(r.html).join(" | "));
+  scenarios++;
+}
+
+// 29. 1.0.0b5 (decision 2026-11-28): a power phase with exits (weight,
+//     flow, ratio) is drawn solid to its cap, and so are the ramps into
+//     and out of it; a pause with an exit keeps its dashed frame, a flow
+//     phase with an exit its dashed edge.
+{
+  const def = {
+    label: "solid", phases: [
+      { name: "a", duration: 8, power: 40, flow: null, transition: "instant", transition_duration: 0,
+        targets: [{ type: "volumetric", operator: "gte", value: 2 }] },
+      { name: "b", duration: 10, power: 100, flow: null, transition: "linear", transition_duration: 3,
+        targets: [{ type: "flow", operator: "gte", value: 1.5 }, { type: "ratio", operator: "gte", value: 1 }] },
+      { name: "p", duration: 5, power: 0, pause: true, flow: null, transition: "instant", transition_duration: 0,
+        targets: [{ type: "volumetric", operator: "gte", value: 20 }] },
+      { name: "f", duration: 10, power: null, flow: 2.0, transition: "instant", transition_duration: 0,
+        targets: [{ type: "volumetric", operator: "gte", value: 30 }] },
+      { name: "c", duration: 60, power: 70, flow: null, transition: "linear", transition_duration: 2, targets: [] },
+    ],
+  };
+  const p = profilePreview(def);
+  const lines = p.segments.filter((x) => x.type === "line" && !x.fade);
+  assert.ok(lines.length >= 2);
+  assert.ok(lines.every((x) => x.dashed === false), JSON.stringify(lines.map((x) => x.dashed)));
+  // Drawn to the caps: phase a to 8 s, phase b (with its ramp) to 18 s.
+  assert.deepEqual(lines[0].pts.at(-1), [8, 40]);
+  assert.ok(lines.some((x) => close(x.pts.at(-1)[0], 18) && x.pts.at(-1)[1] === 100));
+  assert.equal(p.segments.find((x) => x.type === "pause").dashed, true);
+  assert.equal(p.segments.find((x) => x.type === "open" && x.flow === 2.0).dashed, true);
+  const art = previewArt(p, { x: (t) => t * 3, y: (v) => 100 - v, top: 0, bottom: 100, H: 100, num: String });
+  const paths = [...art.marks.matchAll(/<path [^>]*>/g)].map((m) => m[0]).filter((t) => !/data-role="end"/.test(t));
+  assert.ok(paths.length >= 2);
+  assert.ok(paths.every((t) => !/stroke-dasharray/.test(t) && /data-role="fixed"/.test(t)), paths.join("\n"));
+  assert.match(art.marks, /<g data-role="pause" data-uncertain="true">.*stroke-dasharray="4 3"/);
   scenarios++;
 }
 

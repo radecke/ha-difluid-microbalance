@@ -23,7 +23,7 @@ from test_throttle_ha import PLUG, PUMP, Pump, _shot  # noqa: E402
 from custom_components.difluid_scale.const import DOMAIN, STOP_STORAGE_KEY  # noqa: E402
 
 NUMBER = "number.microbalance_standard_pump_power"
-FLOOR = "number.microbalance_pump_throttle_floor"
+PUMP_MIN = "number.microbalance_pump_minimum"
 
 
 async def _set(hass: HomeAssistant, entity_id: str, value: float) -> None:
@@ -42,24 +42,25 @@ async def test_entity_range_default_and_persistence(
     assert reg.translation_key == "standard_pump_power"
     state = hass.states.get(NUMBER)
     assert float(state.state) == 100.0  # default: full power, as before
-    assert state.attributes["min"] == 40.0  # the floor (default)
+    # 1.0.0b2: profile % 0-100 (0 = the pump minimum), independent of it.
+    assert state.attributes["min"] == 0.0
     assert state.attributes["max"] == 100.0 and state.attributes["step"] == 1.0
     assert state.attributes["unit_of_measurement"] == "%"
     await _set(hass, NUMBER, 70)
     assert float(hass.states.get(NUMBER).state) == 70.0
-    # The range follows the floor; below it Standard runs at the floor.
-    await _set(hass, FLOOR, 75)
+    await _set(hass, PUMP_MIN, 40)
     state = hass.states.get(NUMBER)
-    assert state.attributes["min"] == 75.0 and float(state.state) == 75.0
-    await _set(hass, FLOOR, 40)
-    assert float(hass.states.get(NUMBER).state) == 70.0  # the stored value
+    assert state.attributes["min"] == 0.0 and float(state.state) == 70.0
+    await _set(hass, NUMBER, 0)
+    assert float(hass.states.get(NUMBER).state) == 0.0
+    await _set(hass, NUMBER, 70)
     # Kept across a reload (stop store, additive key).
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert float(hass.states.get(NUMBER).state) == 70.0
     stored = hass_storage[STOP_STORAGE_KEY.format(entry.entry_id)]
     assert stored["data"]["throttle"]["settings"]["standard_power"] == 70.0
-    assert stored["minor_version"] == 4
+    assert stored["minor_version"] == 6
 
 
 async def test_old_store_without_the_setting_is_full_power(
@@ -73,9 +74,12 @@ async def test_old_store_without_the_setting_is_full_power(
     throttle.standard_power = 55.0
     throttle.load(data)
     assert throttle.standard_power == 100.0
-    data["settings"]["standard_power"] = 5  # below the lowest floor
+    data["settings"]["standard_power"] = 5  # profile %: kept (1.0.0b2)
     throttle.load(data)
-    assert throttle.standard_power == 10.0
+    assert throttle.standard_power == 5.0
+    data["settings"]["standard_power"] = -5
+    throttle.load(data)
+    assert throttle.standard_power == 0.0
 
 
 async def _standard_shot(
@@ -215,11 +219,11 @@ async def test_pump_controllable_follows_mode_options_and_pump_state(
 async def test_auto_stop_target_attribute(
     hass: HomeAssistant, entry, no_ble, lovelace, tclock
 ) -> None:
-    """``auto_stop_target``: a stop switch and a target ratio or yield."""
+    """``auto_stop_target``: a stop switch and a target ratio (1.0.0b9: no
+    target yield any more)."""
     await _setup_profiles(hass, entry, mode="observe")
     autostop = entry.runtime_data.autostop
-    assert _attr(hass, "auto_stop_target") is True  # target 36 g (setup)
-    autostop.set_target(0)
+    assert _attr(hass, "auto_stop_target") is True  # ratio 2.0 (setup)
     autostop.set_ratio(0)
     await hass.async_block_till_done()
     assert _attr(hass, "auto_stop_target") is False
@@ -233,7 +237,7 @@ async def test_settings_reject_nan(
 ) -> None:
     await _setup_profiles(hass, entry, mode="throttle")
     throttle = entry.runtime_data.autostop.throttle
-    for setter in (throttle.set_standard_power, throttle.set_floor, throttle.set_target_time):
+    for setter in (throttle.set_standard_power, throttle.set_pump_min, throttle.set_target_time):
         with pytest.raises(ValueError):
             setter(float("nan"))
-    assert throttle.standard_power == 100.0 and throttle.floor == 40.0
+    assert throttle.standard_power == 100.0 and throttle.pump_min == 0.0

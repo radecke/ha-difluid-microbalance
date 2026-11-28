@@ -1,0 +1,148 @@
+{
+  "_source": "Live stop store (stop_learning, version 1.4, written by 1.0.0b1) of 2026-11-27, read-only via SSH; throttle settings and pump profiles only, profile ids replaced.",
+  "version": 1,
+  "minor_version": 4,
+  "throttle_settings": {
+    "mode": "observe",
+    "learning": false,
+    "target_time": 30.0,
+    "floor": 40.0,
+    "standard_power": 100.0,
+    "allonge_flow": 4.5,
+    "full_flow": 5.1
+  },
+  "throttle_profiles": {
+    "active": "standard",
+    "user": [
+      {
+        "label": "Low Contact",
+        "type": "pro",
+        "description": "Nach Lance Hedrick: 3 s schnell füllen, kurze Pause (Bloom), dann voller Fluss. Startwerte, nicht eingemessen.",
+        "phases": [
+          {
+            "name": "Füllen",
+            "phase": "preinfusion",
+            "duration": 3,
+            "pump": 100
+          },
+          {
+            "name": "Bloom",
+            "phase": "preinfusion",
+            "duration": 2,
+            "pump": 0
+          },
+          {
+            "name": "Bezug",
+            "phase": "brew",
+            "duration": 60,
+            "pump": 100
+          }
+        ],
+        "x_id": "u00000000a000"
+      },
+      {
+        "label": "Soup",
+        "type": "pro",
+        "description": "Nach Lance Hedrick: 4 s sättigen, 2 s Pause, dann volle Leistung (seine 6 g/s schafft die GO nicht; 85 °C nicht steuerbar). Startwerte, nicht eingemessen.",
+        "phases": [
+          {
+            "name": "Sättigen",
+            "phase": "preinfusion",
+            "duration": 4,
+            "pump": 100
+          },
+          {
+            "name": "Pause",
+            "phase": "preinfusion",
+            "duration": 2,
+            "pump": 0
+          },
+          {
+            "name": "Bezug",
+            "phase": "brew",
+            "duration": 60,
+            "pump": 100
+          }
+        ],
+        "x_id": "u00000000a001"
+      },
+      {
+        "label": "Slayer-Stil",
+        "type": "pro",
+        "description": "Nach Lance Hedrick (Substance, Paris): 20 s langsam vorbrühen, dann voller Fluss. Vorbrühen hier auf der Untergrenze 40 % statt 1,33 ml/s. Startwerte, nicht eingemessen.",
+        "phases": [
+          {
+            "name": "Vorbrühen",
+            "phase": "preinfusion",
+            "duration": 20,
+            "pump": 40
+          },
+          {
+            "name": "Bezug",
+            "phase": "brew",
+            "duration": 60,
+            "pump": 100
+          }
+        ],
+        "x_id": "u00000000a002"
+      },
+      {
+        "label": "Blooming Ratio",
+        "type": "pro",
+        "description": "Blooming espresso after Rao/Decent: fill at 100 % until the first drops (1.5 g) or 12 s, pump off for 30 s, 5 s ramp into a flow target of 2.2 g/s. Untuned starting values.",
+        "phases": [
+          {
+            "name": "Fill",
+            "phase": "preinfusion",
+            "valve": 1,
+            "duration": 12,
+            "pump": 100,
+            "targets": [
+              {
+                "type": "volumetric",
+                "operator": "gte",
+                "value": 1.5
+              }
+            ]
+          },
+          {
+            "name": "Bloom",
+            "phase": "preinfusion",
+            "valve": 1,
+            "duration": 30,
+            "pump": 0
+          },
+          {
+            "name": "Flow",
+            "phase": "brew",
+            "valve": 1,
+            "duration": 120,
+            "pump": {
+              "target": "flow",
+              "flow": 2.2
+            },
+            "transition": {
+              "type": "ease-in-out",
+              "duration": 5.5
+            },
+            "targets": [
+              {
+                "type": "ratio",
+                "operator": "gte",
+                "value": 2.7
+              }
+            ]
+          }
+        ],
+        "x_params": [
+          {
+            "phase": 2,
+            "field": "targets[0].value",
+            "key": "p_flow_exit1"
+          }
+        ],
+        "x_id": "u00000000a003"
+      }
+    ]
+  }
+}

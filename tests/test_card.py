@@ -117,7 +117,23 @@ def test_card_profile_preview() -> None:
         text=True,
         timeout=60,
     )
-    assert "22 scenarios OK" in out.stdout
+    assert "29 scenarios OK" in out.stdout
+
+
+@pytest.mark.usefixtures("_need_node")
+def test_card_bean_select() -> None:
+    """0.8.0b1: bean select tile feature (the same scale's bean found by
+    device and translation key or set explicitly, HA's select-options
+    feature hosted for it, select.select_option on the bean, unavailable,
+    nothing without a bean)."""
+    out = subprocess.run(
+        [NODE, str(HERE / "card_bean_select_test.mjs")],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "14 scenarios OK" in out.stdout
 
 
 @pytest.mark.usefixtures("_need_node")
@@ -134,3 +150,65 @@ def test_card_swipe() -> None:
         timeout=60,
     )
     assert "10 scenarios OK" in out.stdout
+
+
+@pytest.mark.usefixtures("_need_node")
+def test_card_recipe_select() -> None:
+    """0.9.0: recipe select tile feature (the same scale's recipe select,
+    startup sequence, "modified" badge, ⋮ menu, "save as new recipe"
+    dialog, rename, delete with confirmation, marked controls in the
+    profile preview and the bean select, the brew card's recipe chip)."""
+    out = subprocess.run(
+        [NODE, str(HERE / "card_recipe_select_test.mjs")],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "17 scenarios OK" in out.stdout
+
+
+@pytest.mark.usefixtures("_need_node")
+def test_card_profile_editor() -> None:
+    """1.0.0: profile editor card (load, built-ins read-only, edit, errors
+    at their fields, reorder with the recipe switches, save with revision
+    and conflict, duplicate, delete with confirmation and refusal, tapping
+    a phase in the preview, 390 px layout, German, theme tokens)."""
+    out = subprocess.run(
+        [NODE, str(HERE / "card_profile_editor_test.mjs")],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "29 scenarios OK" in out.stdout
+
+
+@pytest.mark.usefixtures("_need_node")
+def test_card_grind() -> None:
+    """1.0.0b5: grind setting row in the recipe feature (stepper, edges,
+    unset start, outside the range, debounced taps without jumping back,
+    "modified" mark, dialog row) and the brew card's plain-text grind."""
+    out = subprocess.run(
+        [NODE, str(HERE / "card_grind_test.mjs")],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "17 scenarios OK" in out.stdout
+
+
+@pytest.mark.usefixtures("_need_node")
+def test_card_dose() -> None:
+    """1.0.0b8: the dose row under the grind setting in the same feature
+    (stepper 0.5 g, unset start, outside the range, "modified", dialog
+    row, flush before actions) and the brew card not marking a set dose."""
+    out = subprocess.run(
+        [NODE, str(HERE / "card_dose_test.mjs")],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "9 scenarios OK" in out.stdout

@@ -158,6 +158,9 @@ class Pump:
         return pump_grid(state).percent(float(state.state))
 
 
+SHOT_DOSE = 18.0
+
+
 async def _setup_throttle(
     hass: HomeAssistant,
     entry: MockConfigEntry,
@@ -165,7 +168,10 @@ async def _setup_throttle(
     mode: str = "throttle",
     pump: bool = True,
     target: float = 36.0,
+    pump_min: float = 40.0,
 ) -> None:
+    """``pump_min``: the measured pump minimum (1.0.0b2; without one the
+    throttle only observes): 40 % here, the old floor's default."""
     options = dict(OPTIONS, stop_switch=PLUG)
     if pump:
         options["pump_power"] = PUMP
@@ -173,7 +179,10 @@ async def _setup_throttle(
     hass.config_entries.async_update_entry(entry, options=options)
     await _setup(hass, entry)
     coord = entry.runtime_data
-    coord.autostop.set_target(target)
+    # 1.0.0b9: no fixed target yield: ``target`` g = ratio x the 18 g dose
+    # every ``_shot`` weighs first.
+    coord.autostop.set_ratio(target / SHOT_DOSE)
+    coord.autostop.throttle.set_pump_min(pump_min)
     coord.autostop.throttle.set_mode(mode)
     # 0.7.0: the throttle is the Zielzeit pump profile (a new store starts
     # at Standard, which never throttles).
@@ -197,12 +206,18 @@ async def _shot(
     qa: float = 0.6,
     seconds: float = 45.0,
     disconnect_at: float | None = None,
+    dead_zone: float | None = None,
+    dose: float | None = SHOT_DOSE,
 ) -> dict[str, Any]:
     """A shot: relay on, scale timer ``timer_delay`` s later, flow at 100 %
     ``qa * (s - first_drop + 2) ** 0.55`` scaled by the pump power (when a
     pump is set up), cut by the auto-stop (the plug then reports off), the
     timer stopped by the integration once the weight settled."""
     coord = scale.coord
+    if dose is not None:
+        # The dose is weighed before the shot (1.0.0b9: the target is the
+        # target ratio x the dose; no fixed target yield).
+        scale.weigh_dose(dose)
 
     def _on_status() -> None:
         if CMD_TIMER_STOP in scale.client.written:
@@ -237,8 +252,16 @@ async def _shot(
             info["disconnected"] = s
             return info
         pct = pump.percent if pump is not None else 100.0
+        # 1.0.0b2: a pump that delivers nothing up to the measured pump
+        # minimum F (the throttle's setting), linear above it.
+        f = coord.autostop.throttle.pump_min
+        # ``dead_zone``: the pump's real threshold when it differs from the
+        # entered F (e.g. below it: the safety margin; 0: linear from 0).
+        if dead_zone is not None:
+            f = dead_zone
+        share = max(0.0, (pct - f) / (100.0 - f)) if pct < 100.0 else 1.0
         if cut_at is None and s >= first_drop - 2.0:
-            weight += qa * (s - first_drop + 2.0) ** 0.55 * pct / 100.0 * 0.1
+            weight += qa * (s - first_drop + 2.0) ** 0.55 * share * 0.1
         info["powers"].append(pct)
         if scale.frozen is not None:
             clock.t = round(clock.t + 0.1, 3)
@@ -612,13 +635,15 @@ def test_pump_grid_from_state() -> None:
 async def test_pump_grids_and_floor(
     hass: HomeAssistant, entry, no_ble, lovelace, tclock, low, high, step, floor, lowest
 ) -> None:
-    """Unreachable shot: the pump goes down to the floor on its grid, never
-    below it, never the same value twice in a row."""
+    """Unreachable shot (the pump's real threshold, 0 here, lies below the
+    entered pump minimum F = the floor: the safety margin): the pump goes
+    down to F on its grid, never below it, never the same value twice in a
+    row; marked unreachable with reason ``floor``."""
     await _setup_throttle(hass, entry)
-    entry.runtime_data.autostop.throttle.set_floor(floor)
+    entry.runtime_data.autostop.throttle.set_pump_min(floor)
     mock_plug(hass)
     pump = Pump(hass, low=low, high=high, step=step)
-    await _shot(hass, Scale(entry.runtime_data, tclock), tclock, pump=pump, qa=1.6, first_drop=3.5)
+    await _shot(hass, Scale(entry.runtime_data, tclock), tclock, pump=pump, qa=1.6, first_drop=3.5, dead_zone=0.0)
     assert pump.calls, "pump never set"
     assert min(pump.calls) == lowest, pump.calls
     assert all(abs((v - low) / step - round((v - low) / step)) < 1e-9 for v in pump.calls)
@@ -764,7 +789,7 @@ async def test_entities_and_settings_persist(
     await _setup_throttle(hass, entry, mode="observe")
     for entity_id in (
         "number.microbalance_target_shot_time",
-        "number.microbalance_pump_throttle_floor",
+        "number.microbalance_pump_minimum",
         MODE,
         "switch.microbalance_pump_throttle_learning",
         PREDICTED,
@@ -777,7 +802,8 @@ async def test_entities_and_settings_persist(
         assert hass.states.get(entity_id) is not None, entity_id
     assert _state(hass, MODE) == "observe"
     assert _state(hass, "number.microbalance_target_shot_time") == "30.0"
-    assert _state(hass, "number.microbalance_pump_throttle_floor") == "40.0"
+    # 1.0.0b2: "Pump minimum" (unique id ``_throttle_floor`` kept).
+    assert _state(hass, "number.microbalance_pump_minimum") == "40.0"
     assert _state(hass, "switch.microbalance_pump_throttle_learning") == "off"
     await hass.services.async_call(
         "select", "select_option", {"entity_id": MODE, "option": "throttle"}, blocking=True
@@ -788,16 +814,17 @@ async def test_entities_and_settings_persist(
     )
     await hass.services.async_call(
         "number", "set_value",
-        {"entity_id": "number.microbalance_pump_throttle_floor", "value": 55},
+        {"entity_id": "number.microbalance_pump_minimum", "value": 55},
         blocking=True,
     )
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     throttle = entry.runtime_data.autostop.throttle
-    assert throttle.mode == "throttle" and throttle.learning and throttle.floor == 55.0
+    assert throttle.mode == "throttle" and throttle.learning and throttle.pump_min == 55.0
     stored = hass_storage[STOP_STORAGE_KEY.format(entry.entry_id)]
-    assert stored["minor_version"] == 4
-    assert stored["data"]["throttle"]["settings"]["floor"] == 55.0
+    assert stored["minor_version"] == 6
+    assert stored["data"]["throttle"]["settings"]["pump_minimum"] == 55.0
+    assert "floor" not in stored["data"]["throttle"]["settings"]
 
 
 async def test_host_store_migration(
@@ -822,17 +849,20 @@ async def test_host_store_migration(
     assert throttle.model.to_dict() == ThrottleModel().to_dict()
     assert throttle.model.gamma == 1.0 and throttle.model.count == 0
     assert len(throttle.journal) == 0 and throttle.mode == "observe"
-    assert not throttle.learning and throttle.target_time == 30.0 and throttle.floor == 40.0
+    # 1.0.0b2: the pump minimum starts unmeasured.
+    assert not throttle.learning and throttle.target_time == 30.0 and throttle.pump_min == 0.0
     assert throttle.exponent.value == pytest.approx(1.55)
     settings = stop.settings()
-    assert settings["target_ratio"] == 2.7 and settings["target_yield"] == 40.0
+    # 1.0.0b9: the target yield (40 g in this store) is dropped.
+    assert settings == {"target_ratio": 2.7, "bean_id": None}
     assert stop.latencies.to_dict() == {
         k: v for k, v in host["data"]["switch_latency"].items() if k != "last"
     }
     stop.async_schedule_save()
     await stop.async_flush()
     saved = hass_storage[key]
-    assert saved["minor_version"] == 4
+    assert saved["minor_version"] == 6
+    assert "target_yield" not in saved["data"]["settings"]
     assert saved["data"]["model"] == host["data"]["model"]
     assert saved["data"]["journal"] == host["data"]["journal"]
     assert saved["data"]["throttle"]["model"]["count"] == 0

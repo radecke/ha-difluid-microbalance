@@ -123,7 +123,7 @@ import_profile:
   fields:
     profile:
       required: true
-      example: '{"label": "Mein Profil", "type": "pro", "phases": [{"name": "Bezug", "phase": "brew", "duration": 60, "pump": 100}]}'
+      example: '{"label": "Mein Profil", "type": "pro", "phases": [{"name": "Bezug", "duration": 60, "pump": 100}]}'
       selector:
         object:
     overwrite:
@@ -161,3 +161,49 @@ export_profile:
       selector:
         config_entry:
           integration: difluid_scale
+
+save_recipe:
+  fields:
+    name:
+      example: "Morning espresso"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: difluid_scale
+
+rename_recipe:
+  fields:
+    recipe:
+      required: true
+      example: "Morning espresso"
+      selector:
+        text:
+    name:
+      required: true
+      example: "Weekend espresso"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: difluid_scale
+
+delete_recipe:
+  fields:
+    recipe:
+      required: true
+      example: "Morning espresso"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: difluid_scale
+
+clear_value:
+  target:
+    entity:
+      integration: difluid_scale
+      domain: number

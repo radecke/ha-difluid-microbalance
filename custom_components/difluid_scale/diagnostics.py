@@ -10,6 +10,8 @@ from homeassistant.core import HomeAssistant
 
 from .coordinator import INFO_SERIAL, DifluidConfigEntry
 from .issues import entry_name
+from .profiles import manual_stop
+from .recipes import dose_config, grind_config
 
 TO_REDACT = {CONF_ADDRESS, INFO_SERIAL}
 LAST_BREWS = 5
@@ -50,6 +52,9 @@ async def async_get_config_entry_diagnostics(
         "brew_tracker": {"state": tracker.state, "brew_ready": coordinator.brew_ready},
         "auto_stop": {
             "enabled": autostop.enabled,
+            # 1.0.0b4: the shot's profile is stopped by hand (own profile
+            # without a stop exit in its last phase): no target at all.
+            "stop_by_hand": manual_stop(autostop.stop_profile()),
             "stop_switch": autostop.switch_entity,
             "settings": autostop.settings(),
             "active_bean": autostop.active_bean_name,
@@ -73,6 +78,24 @@ async def async_get_config_entry_diagnostics(
         },
         "throttle": _throttle(coordinator),
         "beans": autostop.beans,
+        # Their runtime state as stored by the integration (0.8.0b2); the
+        # definitions are in entry.options.
+        "bean_states": autostop.bean_states,
+        # Recipes (0.9.0): all of them (names, bean and profile ids, values),
+        # the chosen one and where the settings differ from it.
+        "recipes": {
+            "recipes": autostop.recipes.recipes,
+            "active": autostop.recipes.active_id,
+            "modified_fields": autostop.recipes.modified_fields(),
+            # 1.0.0b5: the current grind setting (None: not set) and the
+            # range and step from the options.
+            "grind": autostop.recipes.grind,
+            "grind_config": list(grind_config(entry.options)),
+            # 1.0.0b8: the dose set for brews without a weighed dose (None:
+            # not set) and its range and step.
+            "dose": autostop.recipes.dose,
+            "dose_config": list(dose_config(entry.options)),
+        },
         "brews": {
             "brew_count": coordinator.brews.brew_count,
             "coffee_total": round(coordinator.brews.coffee_total, 1),
@@ -132,6 +155,7 @@ def _throttle(coordinator: Any) -> dict[str, Any]:
         # imported profiles (their contents are the user's).
         "profiles": {
             "active": throttle.profiles.active.label,
+            "active_id": throttle.profiles.active.id,
             "user_profiles": len(throttle.profiles.library.user),
         },
     }

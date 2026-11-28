@@ -12,7 +12,7 @@
         "description": "Möchtest du {name} einrichten?"
       },
       "reconfigure": {
-        "description": "Waage wählen, die dieser Eintrag ab jetzt nutzt (z. B. ein Ersatzgerät). Bezugsverlauf, gelernte Modelle, Bohnen- und Pumpenprofile, Einstellungen und Entitäts-IDs bleiben erhalten.",
+        "description": "Waage wählen, die dieser Eintrag ab jetzt nutzt (z. B. ein Ersatzgerät). Bezugsverlauf, gelernte Modelle, Bohnen- und Brühprofile, Einstellungen und Entitäts-IDs bleiben erhalten.",
         "data": {
           "address": "Gerät"
         }
@@ -150,7 +150,9 @@
             "name": "Zielquelle",
             "state": {
               "ratio": "Verhältnis × Dosis",
-              "yield": "Festes Zielgewicht"
+              "yield": "Festes Zielgewicht (bis 1.0.0b8)",
+              "profile": "Ausstieg der letzten Profilphase",
+              "none": "Kein Ziel"
             }
           },
           "dose": {
@@ -207,7 +209,8 @@
               "no_first_drop": "Tasse nicht tariert",
               "pump_unavailable": "Pumpenleistung nicht verfügbar",
               "no_pump": "Keine Pumpenleistung eingerichtet",
-              "timer_after_first_drop": "Waagen-Timer erst nach dem ersten Tropfen gestartet"
+              "timer_after_first_drop": "Waagen-Timer erst nach dem ersten Tropfen gestartet",
+              "no_pump_minimum": "Fördergrenze nicht gemessen"
             }
           },
           "prediction_exponent": {
@@ -257,12 +260,12 @@
             "name": "Hätte gesetzt"
           },
           "would_need_floor": {
-            "name": "Hätte die Untergrenze gebraucht"
+            "name": "Hätte die Fördergrenze gebraucht"
           },
           "unreachable_reason": {
             "name": "Unerreichbar, weil",
             "state": {
-              "floor": "Untergrenze erreicht",
+              "floor": "Fördergrenze erreicht",
               "rate_limit": "Korrekturen begrenzt",
               "late_trigger": "Zu spät ausgelöst",
               "trigger_cap": "Pumpe nicht gelernt – Lernen einschalten"
@@ -344,7 +347,9 @@
               "cup_lifted": "Tasse vor dem Nachtropfen abgenommen",
               "switch_latency_unknown": "Schaltlatenz des Stopp-Schalters unbekannt",
               "delayed_data": "Verspätete Waagendaten",
-              "cut_failed": "Ausschalten fehlgeschlagen (aufgegeben)"
+              "cut_failed": "Ausschalten fehlgeschlagen (aufgegeben)",
+              "no_target": "Kein Ziel",
+              "cut_skipped": "Abschalten übersprungen (Gewicht weit über dem Ziel)"
             }
           },
           "target": {
@@ -354,7 +359,9 @@
             "name": "Zielquelle",
             "state": {
               "ratio": "Verhältnis × Dosis",
-              "yield": "Festes Zielgewicht"
+              "yield": "Festes Zielgewicht (bis 1.0.0b8)",
+              "profile": "Ausstieg der letzten Profilphase",
+              "none": "Kein Ziel"
             }
           },
           "dose": {
@@ -383,6 +390,31 @@
           },
           "attempt": {
             "name": "Versuch"
+          },
+          "dose_source": {
+            "name": "Dosisquelle",
+            "state": {
+              "auto": "Gewogen",
+              "set": "Eingestellt (Number Dosis)"
+            }
+          },
+          "weight": {
+            "name": "Gewicht"
+          },
+          "profile": {
+            "name": "Brühprofil"
+          },
+          "ratio": {
+            "name": "Zielverhältnis"
+          },
+          "prepared": {
+            "name": "Bezug vorbereiten war an"
+          },
+          "reason": {
+            "name": "Grund",
+            "state": {
+              "handover_expired": "Nach langer Home-Assistant-Pause nicht mehr wiederholt"
+            }
           }
         }
       },
@@ -445,12 +477,12 @@
             "name": "Hätte gesetzt"
           },
           "would_need_floor": {
-            "name": "Hätte die Untergrenze gebraucht"
+            "name": "Hätte die Fördergrenze gebraucht"
           },
           "unreachable_reason": {
             "name": "Unerreichbar, weil",
             "state": {
-              "floor": "Untergrenze erreicht",
+              "floor": "Fördergrenze erreicht",
               "rate_limit": "Korrekturen begrenzt",
               "late_trigger": "Zu spät ausgelöst",
               "trigger_cap": "Pumpe nicht gelernt – Lernen einschalten"
@@ -497,7 +529,7 @@
         }
       },
       "pump_profile": {
-        "name": "Pumpenprofil",
+        "name": "Brühprofil",
         "state": {
           "standard": "Standard",
           "soft_preinfusion": "Sanfte Vorbrühung",
@@ -549,14 +581,32 @@
             }
           }
         }
+      },
+      "recipe": {
+        "name": "Rezept",
+        "state": {
+          "none": "—"
+        },
+        "state_attributes": {
+          "modified": {
+            "name": "Geändert",
+            "state": {
+              "true": "Ja",
+              "false": "Nein"
+            }
+          },
+          "modified_fields": {
+            "name": "Geänderte Einstellungen"
+          },
+          "recipe_id": {
+            "name": "Rezept-ID"
+          }
+        }
       }
     },
     "number": {
       "dose_correction": {
         "name": "Dosis korrigieren"
-      },
-      "target_yield": {
-        "name": "Zielgewicht"
       },
       "target_ratio": {
         "name": "Zielverhältnis"
@@ -565,15 +615,43 @@
         "name": "Ziel-Bezugszeit",
         "state_attributes": {
           "effective": {
-            "name": "Für die aktive Bohne"
+            "name": "Wirksam"
+          },
+          "global": {
+            "name": "Globale Einstellung"
           }
         }
       },
       "throttle_floor": {
-        "name": "Pumpendrosselung Untergrenze"
+        "name": "Fördergrenze"
       },
       "standard_pump_power": {
         "name": "Standard-Pumpenleistung"
+      },
+      "allonge_flow": {
+        "name": "Allongé-Sollfluss"
+      },
+      "full_flow": {
+        "name": "Fluss bei 100 %"
+      },
+      "grind_setting": {
+        "name": "Mahlgrad",
+        "state_attributes": {
+          "in_range": {
+            "name": "Im Bereich"
+          }
+        }
+      },
+      "fallback_dose": {
+        "name": "Dosis",
+        "state_attributes": {
+          "in_range": {
+            "name": "Im Bereich"
+          },
+          "first_step": {
+            "name": "Erster Schritt"
+          }
+        }
       }
     }
   },
@@ -642,25 +720,56 @@
       "message": "Wähle eine der Bohnen; „Keine“ gibt es nur, solange keine Bohnenprofile angelegt sind."
     },
     "profile_invalid": {
-      "message": "Ungültiges Pumpenprofil: {error}"
+      "message": "Ungültiges Brühprofil: {error}"
     },
     "profile_exists": {
-      "message": "Ein Pumpenprofil „{label}“ gibt es schon. Mit overwrite: true wird es ersetzt."
+      "message": "Ein Brühprofil „{label}“ gibt es schon. Mit overwrite: true wird es ersetzt."
     },
     "profile_builtin": {
-      "message": "„{label}“ ist ein eingebautes Pumpenprofil und kann nicht ersetzt oder gelöscht werden."
+      "message": "„{label}“ ist ein eingebautes Brühprofil und kann nicht ersetzt oder gelöscht werden."
     },
     "profile_unknown": {
-      "message": "Kein Pumpenprofil „{label}“."
+      "message": "Kein Brühprofil „{label}“."
+    },
+    "recipe_name_empty": {
+      "message": "Gib einen Namen für das Rezept ein."
+    },
+    "recipe_name_too_long": {
+      "message": "Der Rezeptname ist länger als {max} Zeichen."
+    },
+    "recipe_name_reserved": {
+      "message": "„{name}“ ist als Rezeptname nicht erlaubt."
+    },
+    "recipe_name_taken": {
+      "message": "Ein Rezept „{name}“ gibt es schon."
+    },
+    "recipe_unknown": {
+      "message": "Kein Rezept „{recipe}“."
+    },
+    "recipe_none_chosen": {
+      "message": "Es ist kein Rezept gewählt: Gib einen Namen an, um die Einstellungen als neues Rezept zu speichern."
+    },
+    "recipe_no_profile": {
+      "message": "Es ist kein Brühprofil aktiv, das gespeichert werden könnte."
+    },
+    "bean_in_recipe": {
+      "message": "Die Bohne „{bean}“ wird von den Rezepten {recipes} verwendet; lösche oder ändere sie zuerst."
+    },
+    "profile_in_recipe": {
+      "message": "Das Brühprofil „{label}“ wird von den Rezepten {recipes} verwendet; lösche oder ändere sie zuerst."
+    },
+    "clear_value_unsupported": {
+      "message": "{entity_id} hat keinen Wert zum Leeren: nur „Mahlgrad“ und „Dosis“ einer DiFluid-Waage lassen sich leeren."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Optionen",
-        "description": "Bezugserkennung und Stopp-Schalter des Auto-Stopps, oder die Bohnenprofile. Ein Bohnenprofil merkt sich das Zielverhältnis je Bohne: Wähle die Bohne über die Entität „Bohne“, und das Zielverhältnis folgt; änderst du „Zielverhältnis“, während eine Bohne aktiv ist, wird ihr Profil angepasst.",
+        "description": "Bezugserkennung und Stopp-Schalter des Auto-Stopps, der Bereich des Mahlgrads, oder die Bohnenprofile. Ein Bohnenprofil merkt sich das Zielverhältnis je Bohne: Wähle die Bohne über die Entität „Bohne“, und das Zielverhältnis folgt; änderst du „Zielverhältnis“, während eine Bohne aktiv ist, wird ihr Profil angepasst.",
         "menu_options": {
           "detection": "Bezugserkennung und Stopp-Schalter",
+          "grind": "Bereich des Mahlgrads",
           "add_bean": "Bohnenprofil anlegen",
           "edit_bean": "Bohnenprofil bearbeiten",
           "delete_bean": "Bohnenprofil löschen"
@@ -686,12 +795,26 @@
           "min_duration": "Kürzere Timerläufe werden nicht als Bezug gespeichert, z. B. ein kurzes Spülen oder ein versehentlich gestarteter Timer.",
           "min_yield": "Läufe mit weniger Gewicht in der Tasse werden nicht als Bezug gespeichert, z. B. wenn der Timer ohne Kaffee lief.",
           "dose_min": "So wird die Dosis erkannt: Dosierbecher oder Siebträger auf die Waage, tarieren, Bohnen einfüllen. Das letzte stabile Gewicht in diesem Bereich vor dem Bezug gilt als Dosis. Stell den Bereich um deine übliche Dosis (Voreinstellung 12–25 g).",
-          "dose_max": "Obergrenze des Dosisbereichs (siehe oben). Schwerere stabile Gewichte, z. B. eine volle Tasse, gelten nicht als Dosis.",
+          "dose_max": "Obergrenze des Dosisbereichs (siehe oben). Schwerere stabile Gewichte, z. B. eine volle Tasse, gelten nicht als Dosis. Der Bereich gilt auch für die Zahl 'Dosis' (die Dosis eines Bezugs, wenn keine eingewogen wurde).",
           "stability_tolerance": "Wie stark das Gewicht schwanken darf und trotzdem als stabil für die Dosis gilt.",
           "stability_seconds": "Wie lange das Gewicht stabil bleiben muss, damit es als Dosis gilt.",
           "dose_lookback_minutes": "Nur Gewichtsplateaus, die höchstens so lange vor dem Bezug lagen, können seine Dosis werden; ältere werden ignoriert.",
-          "stop_switch": "Optional. Ein Schalter, der den Bezug beim Ausschalten beendet, meist die Steckdose der Espressomaschine. Während eines Bezugs schaltet die Integration ihn so früh aus, dass die Tasse nach dem Nachtropfen beim Ziel landet, und lernt Verzögerung und Nachtropfen der Maschine aus jedem Bezug. Das Ziel stellst du über die Entitäten „Zielverhältnis“ (Verhältnis × erkannte Dosis) oder „Zielgewicht“ (feste Gramm, auch wenn keine Dosis erkannt wurde) ein. Leer lassen, um den Auto-Stopp abzuschalten.",
+          "stop_switch": "Optional. Ein Schalter, der den Bezug beim Ausschalten beendet, meist die Steckdose der Espressomaschine. Während eines Bezugs schaltet die Integration ihn so früh aus, dass die Tasse nach dem Nachtropfen beim Ziel landet, und lernt Verzögerung und Nachtropfen der Maschine aus jedem Bezug. Das Ziel ist die Entität „Zielverhältnis“ × Dosis oder ein Ausstieg „Gewicht ≥“ / „Verhältnis ≥“ in der letzten Phase des Brühprofils. Ein Bezug ohne Ziel wird nicht abgeschaltet und über das Ereignis „Auto-Stopp“ gemeldet („Kein Ziel“). Leer lassen, um den Auto-Stopp abzuschalten.",
           "pump_power": "Optional, experimentell. Eine Number-Entität, die die Pumpenleistung setzt (z. B. ein Phasen- oder Pulspaket-Dimmer im Pumpenzweig). Ihr Bereich (min bis max) gilt als 0–100 %. Mit ihr und dem Stopp-Schalter kann die Pumpendrosselung einen Bezug bremsen, der zu früh fertig würde (Entität „Pumpendrosselung“: Aus, Beobachten, Drosseln). Die Pumpe muss ohne Home Assistant selbst auf volle Leistung zurückfallen. Leer lassen, wenn die Maschine so etwas nicht hat: die Drosselung beobachtet dann nur."
+        }
+      },
+      "grind": {
+        "title": "Mahlgrad",
+        "description": "Bereich und Schrittweite der Number „Mahlgrad“ (die Skala deiner Mühle, z. B. 0–40 in Schritten von 0,5). Rezepte speichern den Mahlgrad, jeder Bezug hält ihn fest. Eine Änderung des Bereichs ändert keinen gespeicherten Wert: Ein Mahlgrad außerhalb des neuen Bereichs bleibt erhalten und wird als außerhalb angezeigt.",
+        "data": {
+          "grind_min": "Minimum",
+          "grind_max": "Maximum",
+          "grind_step": "Schrittweite"
+        },
+        "data_description": {
+          "grind_min": "Kleinster Mahlgrad.",
+          "grind_max": "Größter Mahlgrad; über dem Minimum.",
+          "grind_step": "Schritt der Tasten − / +, z. B. 1, 0,5 oder 0,1; die Schritte ab dem Minimum müssen das Maximum genau treffen."
         }
       },
       "add_bean": {
@@ -702,14 +825,14 @@
           "ratio": "Zielverhältnis",
           "note": "Notiz",
           "shot_time": "Ziel-Bezugszeit",
-          "profile": "Pumpenprofil"
+          "profile": "Brühprofil"
         },
         "data_description": {
           "name": "Erscheint in der Entität „Bohne“, in der Bezugskarte und wird mit jedem Bezug gespeichert, der entsteht, während sie aktiv ist. Muss eindeutig sein.",
-          "ratio": "Ausbeute / Dosis für diese Bohne mit dem Pumpenprofil unten (ohne Profil: Standard), z. B. 2,0 für 18 g rein, 36 g raus. Die Bohne merkt sich je Pumpenprofil ein Verhältnis; die für andere Profile bleiben. Wählst du die Bohne, wird das Zielverhältnis des Auto-Stopps darauf gesetzt.",
+          "ratio": "Ausbeute / Dosis für diese Bohne mit dem Brühprofil unten (ohne Profil: Standard), z. B. 2,0 für 18 g rein, 36 g raus. Die Bohne merkt sich je Brühprofil ein Verhältnis; die für andere Profile bleiben. Wählst du die Bohne, wird das Zielverhältnis des Auto-Stopps darauf gesetzt.",
           "note": "Optional, für dich (Rösterei, Röstdatum, Mahlgrad).",
           "shot_time": "Optional. Ziel-Bezugszeit der Pumpendrosselung für diese Bohne (Pumpe an bis Pumpe aus). Leer: die globale „Ziel-Bezugszeit“.",
-          "profile": "Optional. Wählst du die Bohne, wird auch dieses Pumpenprofil gewählt; wählst du bei aktiver Bohne ein anderes Profil, wird es ihres. Leer: das aktive Profil bleibt, bis eins gewählt wird."
+          "profile": "Optional. Wählst du die Bohne, wird auch dieses Brühprofil gewählt; wählst du bei aktiver Bohne ein anderes Profil, wird es ihres. Leer: das aktive Profil bleibt, bis eins gewählt wird."
         }
       },
       "edit_bean": {
@@ -727,14 +850,14 @@
           "ratio": "Zielverhältnis",
           "note": "Notiz",
           "shot_time": "Ziel-Bezugszeit",
-          "profile": "Pumpenprofil"
+          "profile": "Brühprofil"
         },
         "data_description": {
           "name": "Erscheint in der Entität „Bohne“, in der Bezugskarte und wird mit jedem Bezug gespeichert, der entsteht, während sie aktiv ist. Muss eindeutig sein.",
-          "ratio": "Ausbeute / Dosis für diese Bohne mit dem Pumpenprofil unten (ohne Profil: Standard), z. B. 2,0 für 18 g rein, 36 g raus. Die Bohne merkt sich je Pumpenprofil ein Verhältnis; die für andere Profile bleiben. Wählst du die Bohne, wird das Zielverhältnis des Auto-Stopps darauf gesetzt.",
+          "ratio": "Ausbeute / Dosis für diese Bohne mit dem Brühprofil unten (ohne Profil: Standard), z. B. 2,0 für 18 g rein, 36 g raus. Die Bohne merkt sich je Brühprofil ein Verhältnis; die für andere Profile bleiben. Wählst du die Bohne, wird das Zielverhältnis des Auto-Stopps darauf gesetzt.",
           "note": "Optional, für dich (Rösterei, Röstdatum, Mahlgrad).",
           "shot_time": "Optional. Ziel-Bezugszeit der Pumpendrosselung für diese Bohne (Pumpe an bis Pumpe aus). Leer: die globale „Ziel-Bezugszeit“.",
-          "profile": "Optional. Wählst du die Bohne, wird auch dieses Pumpenprofil gewählt; wählst du bei aktiver Bohne ein anderes Profil, wird es ihres. Leer: das aktive Profil bleibt, bis eins gewählt wird."
+          "profile": "Optional. Wählst du die Bohne, wird auch dieses Brühprofil gewählt; wählst du bei aktiver Bohne ein anderes Profil, wird es ihres. Leer: das aktive Profil bleibt, bis eins gewählt wird."
         }
       },
       "delete_bean": {
@@ -750,7 +873,12 @@
       "bean_name_empty": "Gib einen Namen ein.",
       "bean_name_taken": "Eine Bohne mit diesem Namen gibt es schon.",
       "bean_name_reserved": "Dieser Name ist reserviert („keine Bohne“, unbekannt, nicht verfügbar).",
-      "bean_name_too_long": "Höchstens 60 Zeichen."
+      "bean_name_too_long": "Höchstens 60 Zeichen.",
+      "bean_in_recipe": "Diese Bohne wird von den Rezepten {recipes} verwendet; lösche oder ändere sie zuerst.",
+      "grind_range": "Das Maximum muss über dem Minimum liegen.",
+      "grind_step": "Die Schrittweite muss über 0 liegen.",
+      "grind_step_range": "Die Schrittweite muss ganzzahlig in den Bereich passen (vom Minimum bis zum Maximum).",
+      "grind_decimals": "Höchstens 3 Nachkommastellen."
     },
     "abort": {
       "unknown_bean": "Das Bohnenprofil gibt es nicht mehr."
@@ -815,7 +943,7 @@
         },
         "ratio": {
           "name": "Zielverhältnis",
-          "description": "Ausbeute / Dosis, 0,5–5, für das Pumpenprofil der Bohne (ohne Profil: Standard). Leer: das aktuelle Zielverhältnis der Waage."
+          "description": "Ausbeute / Dosis, 0,5–5, für das Brühprofil der Bohne (ohne Profil: Standard). Leer: das aktuelle Zielverhältnis der Waage."
         },
         "note": {
           "name": "Notiz",
@@ -826,8 +954,8 @@
           "description": "Optional: Ziel-Bezugszeit der Pumpendrosselung für diese Bohne (s). Leer: die globale."
         },
         "profile": {
-          "name": "Pumpenprofil",
-          "description": "Optional: Pumpenprofil (Name), das mit dieser Bohne gewählt wird. Leer: das aktive bleibt."
+          "name": "Brühprofil",
+          "description": "Optional: Brühprofil (Name), das mit dieser Bohne gewählt wird. Leer: das aktive bleibt."
         },
         "activate": {
           "name": "Aktivieren",
@@ -862,8 +990,8 @@
       }
     },
     "import_profile": {
-      "name": "Pumpenprofil importieren",
-      "description": "Importiert ein Pumpenprofil im GaggiMate-Profilformat (unterstützte Teilmenge, siehe README). Druckziele brauchen einen Drucksensor und werden abgelehnt.",
+      "name": "Brühprofil importieren",
+      "description": "Importiert ein Brühprofil im GaggiMate-Profilformat (unterstützte Teilmenge, siehe README). Druckziele brauchen einen Drucksensor und werden abgelehnt.",
       "fields": {
         "profile": {
           "name": "Profil",
@@ -875,7 +1003,7 @@
         },
         "activate": {
           "name": "Aktivieren",
-          "description": "Sofort zum aktiven Pumpenprofil machen."
+          "description": "Sofort zum aktiven Brühprofil machen."
         },
         "config_entry_id": {
           "name": "Waage",
@@ -884,8 +1012,8 @@
       }
     },
     "delete_profile": {
-      "name": "Pumpenprofil löschen",
-      "description": "Löscht ein importiertes Pumpenprofil. War es aktiv, wird Standard aktiv.",
+      "name": "Brühprofil löschen",
+      "description": "Löscht ein importiertes Brühprofil. War es aktiv, wird Standard aktiv.",
       "fields": {
         "label": {
           "name": "Name",
@@ -898,8 +1026,8 @@
       }
     },
     "export_profile": {
-      "name": "Pumpenprofil exportieren",
-      "description": "Gibt ein Pumpenprofil als JSON zurück (Antwortdaten).",
+      "name": "Brühprofil exportieren",
+      "description": "Gibt ein Brühprofil als JSON zurück (Antwortdaten).",
       "fields": {
         "label": {
           "name": "Name",
@@ -910,6 +1038,56 @@
           "description": "Konfigurationseintrag der Waage. Nur bei mehreren Waagen nötig."
         }
       }
+    },
+    "save_recipe": {
+      "name": "Rezept speichern",
+      "description": "Speichert die aktuelle Bohne, das Brühprofil, die Brew Ratio und die Einstellungen des Profils als Rezept. Ohne Namen wird das gewählte Rezept überschrieben; mit Namen wird ein neues Rezept angelegt und gewählt.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "Name eines neuen Rezepts. Leer: das gewählte Rezept überschreiben."
+        },
+        "config_entry_id": {
+          "name": "Waage",
+          "description": "Konfigurationseintrag der Waage. Nur bei mehreren Waagen nötig."
+        }
+      }
+    },
+    "rename_recipe": {
+      "name": "Rezept umbenennen",
+      "description": "Gibt einem Rezept einen neuen Namen.",
+      "fields": {
+        "recipe": {
+          "name": "Rezept",
+          "description": "Name (oder ID) des Rezepts."
+        },
+        "name": {
+          "name": "Neuer Name",
+          "description": "Der neue Name des Rezepts."
+        },
+        "config_entry_id": {
+          "name": "Waage",
+          "description": "Konfigurationseintrag der Waage. Nur bei mehreren Waagen nötig."
+        }
+      }
+    },
+    "delete_recipe": {
+      "name": "Rezept löschen",
+      "description": "Löscht ein Rezept. War es gewählt, ist danach kein Rezept gewählt; die Einstellungen bleiben, wie sie sind.",
+      "fields": {
+        "recipe": {
+          "name": "Rezept",
+          "description": "Name (oder ID) des Rezepts."
+        },
+        "config_entry_id": {
+          "name": "Waage",
+          "description": "Konfigurationseintrag der Waage. Nur bei mehreren Waagen nötig."
+        }
+      }
+    },
+    "clear_value": {
+      "name": "Wert leeren",
+      "description": "Lässt die Zahl „Mahlgrad“ oder „Dosis“ ohne Wert (Zustand unbekannt, in der Kachel „—“). Andere Zahlen der Integration werden über Bereich, Gerät oder Label übersprungen und namentlich abgewiesen."
     }
   },
   "issues": {
@@ -922,12 +1100,12 @@
       "description": "Der Auto-Stopp von {name} schaltet `{entity_id}` aus, aber bei den letzten {count} Auto-Stopps in Folge hat der Schalter nicht innerhalb von 5 Sekunden „aus“ gemeldet (oder der Aufruf schlug fehl). Ohne diese Meldung lässt sich die Verzögerung des Schalters nicht vom Nachtropfen trennen, deshalb wurden diese Bezüge nicht gelernt und der Auto-Stopp passt sich nicht mehr an. Prüfe die Verbindung des Schalters (z. B. Zigbee-Empfang, MQTT-Meldungen) oder wähle einen anderen Schalter unter Einstellungen > Geräte & Dienste > DiFluid Microbalance > Konfigurieren > Bezugserkennung und Stopp-Schalter. Diese Meldung verschwindet von selbst beim nächsten Auto-Stopp mit gemessener Latenz."
     },
     "profile_bloom_scale_auto_stop": {
-      "title": "Pumpenprofil {profile} von {name}: Auto-Timerstopp der Waage ausschalten",
-      "description": "Das aktive Pumpenprofil {profile} hat eine Phase mit ausgeschalteter Pumpe (0 %, Blooming), und der waageneigene *Auto-Timerstopp* ist an. Die Waage kann ihren Timer anhalten, solange kein Kaffee fließt; das beendet den Bezug – und damit den Auto-Stopp – mitten im Shot. Schalte den Schalter *Auto-Timerstopp* von {name} aus oder wähle ein Profil ohne 0-%-Phase. Die Meldung verschwindet von selbst."
+      "title": "Brühprofil {profile} von {name}: Auto-Timerstopp der Waage ausschalten",
+      "description": "Das aktive Brühprofil {profile} hat eine Pause (Pumpe aus), und der waageneigene *Auto-Timerstopp* ist an. Die Waage kann ihren Timer anhalten, solange kein Kaffee fließt; das beendet den Bezug – und damit den Auto-Stopp – mitten im Shot. Schalte den Schalter *Auto-Timerstopp* von {name} aus oder wähle ein Profil ohne Pause. Die Meldung verschwindet von selbst."
     },
     "profile_bloom_pump_min": {
-      "title": "Pumpenprofil {profile} von {name}: Pumpe kann nicht ausgeschaltet werden",
-      "description": "Das aktive Pumpenprofil {profile} hat eine Phase mit ausgeschalteter Pumpe (0 %, Blooming), aber die Pumpenleistungs-Entität `{entity_id}` geht nicht unter {min} (ihr Minimum). Diese Phase läuft stattdessen auf dem Minimum – eine langsame Vorbrühung, kein Blooming. Erlaube 0 an der Pumpen-Entität (z. B. in ihrer ESPHome-Konfiguration) oder wähle ein Profil ohne 0-%-Phase. Die Meldung verschwindet von selbst."
+      "title": "Brühprofil {profile} von {name}: Pumpe kann nicht ausgeschaltet werden",
+      "description": "Das aktive Brühprofil {profile} hat eine Pause (Pumpe aus), aber die Pumpenleistungs-Entität `{entity_id}` geht nicht unter {min} (ihr Minimum). Die Pause läuft stattdessen auf dem Minimum – eine langsame Vorbrühung, kein Blooming. Erlaube 0 an der Pumpen-Entität (z. B. in ihrer ESPHome-Konfiguration) oder wähle ein Profil ohne Pause. Die Meldung verschwindet von selbst."
     },
     "auto_stop_cut_failed": {
       "title": "Auto-Stopp von {name} konnte die Maschine nicht ausschalten",
@@ -940,6 +1118,14 @@
     "auto_stop_cut_failed_pump": {
       "title": "Auto-Stopp von {name} konnte die Maschine nicht ausschalten",
       "description": "Der Auto-Stopp von {name} hat {attempts}-mal innerhalb von 2 Minuten versucht, `{entity_id}` auszuschalten, jedes Mal ohne Erfolg; der Bezug ist womöglich weitergelaufen. Die Pumpenleistung wurde wieder auf volle Leistung gesetzt. Schalter prüfen (Verbindung, Stromversorgung) und die Maschine von Hand ausschalten, falls sie noch läuft. Diese Meldung verschwindet, sobald der Schalter „aus“ meldet oder beim nächsten erfolgreichen Auto-Stopp."
+    },
+    "pump_minimum_not_measured": {
+      "title": "Fördergrenze von {name} nicht gemessen: {profile} beobachtet nur",
+      "description": "Die Pumpendrosselung steht auf *Drosseln*, und das aktive Profil {profile} bremst die Pumpe, aber die *Fördergrenze* von {name} ist 0 (nicht gemessen). Ohne sie könnte die Drosselung die Pumpe unter die Leistung fahren, bei der sie noch fördert; deshalb beobachtet sie nur (es wird nichts gesetzt). Miss die Fördergrenze – die niedrigste Pumpenleistung, bei der ohne Siebträger noch Wasser aus der Brühgruppe kommt – und trage sie in die Zahl *Fördergrenze* von {name} ein. Profilleistungen werden dann auf den Bereich von der Fördergrenze bis 100 % skaliert. Die Meldung verschwindet von selbst, sobald eine Fördergrenze gesetzt oder ein anderer Modus bzw. ein anderes Profil gewählt ist."
+    },
+    "target_yield_removed": {
+      "title": "Zielgewicht von {name} wurde entfernt",
+      "description": "Das feste Zielgewicht von {name} ({grams} g) gibt es nicht mehr: Es wurde mit dem Update entfernt, weil ein Ziel in Gramm jetzt aus dem Brühprofil kommt. Der Auto-Stopp schaltet jetzt bei Zielverhältnis × Dosis ab. Ein Bezug ohne Dosis (nichts gewogen, keine eingestellte Dosis bei eingeschaltetem „Bezug vorbereiten“) hat kein Ziel und wird nicht abgeschaltet. Um wieder bei {grams} g abzuschalten, gib der letzten Phase deines Brühprofils im Profil-Editor einen Ausstieg „Gewicht ≥ {grams} g“. Du kannst diese Meldung ignorieren, sobald du sie gelesen hast."
     }
   },
   "selector": {

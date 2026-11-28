@@ -181,10 +181,12 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         self._ready_target: dict | None = None
         self._cancel_ready_timeout: CALLBACK_TYPE | None = None
         self._ready_listeners: list[ReadyListener] = []
-        # Adaptive stop at the target yield.
+        # Adaptive stop at the target (ratio x dose, or the profile's exit).
         self.autostop = AutoStop(hass, self, entry.entry_id)
         # The ready view shows the target: follow target and option changes.
         self.autostop.async_add_listener(self._refresh_ready_dose)
+        # 1.0.0b8: and the dose set in the number "Dose" (recipe store).
+        self.autostop.recipes.async_add_listener(self._refresh_ready_dose)
         # Data decoded from the notification being handled.
         self._sensor: SensorData | None = None
         self._status: StatusData | None = None
@@ -850,6 +852,11 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
             brew = self.brews.async_add_result(
                 result,
                 bean=self.autostop.brew_bean(result.start),
+                recipe=self.autostop.brew_recipe(result.start),
+                grind=self.autostop.brew_grind(result.start),
+                grind_step=self.autostop.brew_grind_step(result.start),
+                fallback_dose=self.autostop.brew_fallback_dose(result.start),
+                fallback_counted=self.autostop.brew_dose_carried(result.start),
                 target=self.autostop.brew_target(result.start, result.dose),
                 cut_at=self.autostop.cut_offset(result.start),
                 switch_latency=self.autostop.switch_latency_for(result.start),
@@ -883,6 +890,7 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
                 self.autostop.brew_target,
                 self.autostop.cut_offset,
                 self.autostop.throttle.live_info,
+                self.autostop.resolve_dose,
             )
             # A running brew suspends the backstop; only its end turns the
             # "Prepare brew" switch off.
@@ -965,8 +973,9 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
             listener()
 
     def ready_dose(self) -> float | None:
-        """Dose the next brew would get (shown in the ready view)."""
-        return self.brew_tracker.next_dose(self._now())
+        """Dose the next brew would get (shown in the ready view): the
+        weighed one, else the dose set in the number "Dose" (1.0.0b8)."""
+        return self.autostop.resolve_dose(self.brew_tracker.next_dose(self._now()))
 
     def ready_snapshot(self) -> dict:
         """``live_ready`` for a new subscriber."""

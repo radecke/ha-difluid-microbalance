@@ -41,6 +41,9 @@ TARGET_G = 44.0
 async def _replay(hass: HomeAssistant, scale: Scale, frames: list) -> None:
     coord = scale.coord
     clock = scale.clock
+    # 1.0.0b9: the target is ratio x dose (no fixed target yield): the
+    # 18 g dose is weighed first (``_setup_autostop`` sets the ratio).
+    scale.weigh_dose(18.0)
     base = clock.t + 20.0  # brew start; the preroll frames lie before it
     events = [(t, "frame", (w, f, timer)) for t, w, f, timer, *_ in frames]
     events += [(t, "state", st) for t, st in FIXTURE["device_state"]]

@@ -1,0 +1,101 @@
+{
+  "_source": "Read 2026-11-28 from a live host, /config/.storage/difluid_scale.stop_learning.<entry> -> data.throttle.profiles.user (two of four own profiles; nothing identifying in them, store and entry ids left out). Blooming Ratio: last phase 'Flow' with a ratio exit >= 2.7 adjustable in recipe; Low Contact: last phase 'Bezug' with a ratio exit >= 3.",
+  "user": [
+    {
+      "label": "Low Contact",
+      "type": "pro",
+      "description": "Nach Lance Hedrick: 3 s schnell füllen, kurze Pause (Bloom), dann voller Fluss. Startwerte, nicht eingemessen.",
+      "x_format": 2,
+      "phases": [
+        {
+          "name": "Füllen",
+          "phase": "preinfusion",
+          "duration": 3,
+          "pump": 100
+        },
+        {
+          "name": "Bloom",
+          "phase": "preinfusion",
+          "duration": 2,
+          "pump": {
+            "target": "pause"
+          }
+        },
+        {
+          "name": "Bezug",
+          "phase": "brew",
+          "duration": 60,
+          "pump": 100,
+          "targets": [
+            {
+              "type": "ratio",
+              "operator": "gte",
+              "value": 3
+            }
+          ]
+        }
+      ],
+      "x_id": "uda85e5d6b587"
+    },
+    {
+      "label": "Blooming Ratio",
+      "type": "pro",
+      "description": "Blooming espresso after Rao/Decent: fill at 100 % until the first drops (1.5 g) or 12 s, pump off for 30 s, 5 s ramp into a flow target of 2.2 g/s. Untuned starting values.",
+      "x_format": 2,
+      "phases": [
+        {
+          "name": "Fill",
+          "phase": "preinfusion",
+          "valve": 1,
+          "duration": 12,
+          "pump": 100,
+          "targets": [
+            {
+              "type": "volumetric",
+              "operator": "gte",
+              "value": 1.5
+            }
+          ]
+        },
+        {
+          "name": "Bloom",
+          "phase": "preinfusion",
+          "valve": 1,
+          "duration": 30,
+          "pump": {
+            "target": "pause"
+          }
+        },
+        {
+          "name": "Flow",
+          "phase": "brew",
+          "valve": 1,
+          "duration": 120,
+          "pump": {
+            "target": "flow",
+            "flow": 2.2
+          },
+          "transition": {
+            "type": "ease-in-out",
+            "duration": 5.5
+          },
+          "targets": [
+            {
+              "type": "ratio",
+              "operator": "gte",
+              "value": 2.7
+            }
+          ]
+        }
+      ],
+      "x_params": [
+        {
+          "key": "p_flow_exit1",
+          "phase": 2,
+          "field": "targets[0].value"
+        }
+      ],
+      "x_id": "u4952b061b3ab"
+    }
+  ]
+}

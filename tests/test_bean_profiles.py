@@ -18,11 +18,10 @@ from custom_components.difluid_scale.beans import (
     beans_from_options,
     make_bean,
     migrate_bean_ratios,
-    profile_ratio,
     with_bean_update,
     without_profile,
 )
-from custom_components.difluid_scale.profiles import builtin, parse_profile
+from custom_components.difluid_scale.profiles import BUILTINS, builtin, parse_profile
 
 OLD = {
     "beans": [
@@ -114,12 +113,17 @@ def test_deleting_a_profile_keeps_the_standard_ratio() -> None:
     assert without_profile(new, "lever") is None
 
 
-def test_profile_ratio_from_its_json() -> None:
-    assert profile_ratio(parse_profile(WITH_RATIO)) == 3.5
+def test_top_level_ratio_is_no_bean_ratio_start_any_more() -> None:
+    # Up to 1.0.0b3 a top-level ratio target was the starting value of a
+    # bean's ratio for the profile (``beans.profile_ratio``, removed in
+    # 1.0.0b4). Now it becomes a last-phase exit of the own profile
+    # (``lift_top_ratio``); a last phase that already has one wins (3.5).
     top = {**WITH_RATIO, "label": "Top", "targets": [{"type": "ratio", "value": 4.0}]}
-    assert profile_ratio(parse_profile(top)) == 4.0
-    assert profile_ratio(builtin("allonge")) is None
-    assert profile_ratio(None) is None
+    parsed = parse_profile(top)
+    assert "targets" not in parsed.raw
+    assert [(t.type, t.value) for t in parsed.phases[-1].targets] == [("ratio", 3.5)]
+    # No built-in has a top-level ratio target.
+    assert not any("targets" in b.raw for b in BUILTINS)
 
 
 pytest.importorskip("pytest_homeassistant_custom_component")
@@ -147,7 +151,9 @@ async def _set_ratio(hass: HomeAssistant, value: float) -> None:
 
 
 def _bean(entry, bean_id: str) -> dict[str, Any]:
-    return next(b for b in entry.options["beans"] if b["id"] == bean_id)
+    """The bean as the integration sees it: its definition from the
+    options with its state from the integration's store (0.8.0b2)."""
+    return next(b for b in entry.runtime_data.autostop.beans if b["id"] == bean_id)
 
 
 async def _setup_beans(hass: HomeAssistant, entry, beans: list, minor: int = 4) -> None:
@@ -188,13 +194,14 @@ async def test_bean_remembers_profile_and_ratio_per_profile(
     # A profile chosen with the bean active: the bean's profile from now
     # on; no ratio for it yet -> the bean's ratio as a start, remembered.
     await _select(hass, PROFILE, "allonge")
-    assert writes.count == 1  # one write for profile + ratio
+    # 0.8.0b2: remembered in the integration's store, no options write.
+    assert writes.count == 0
     assert _bean(entry, "b1")["profile"] == "allonge"
     assert _bean(entry, "b1")["ratios"] == {"standard": 2.7, "allonge": 2.7}
     assert _state(hass, RATIO) == "2.7"
     # The ratio changed: written for the active profile only.
     await _set_ratio(hass, 5.0)
-    assert writes.count == 2
+    assert writes.count == 0
     assert _bean(entry, "b1")["ratios"] == {"standard": 2.7, "allonge": 5.0}
     assert autostop.ratio == 5.0
     # Back to Standard: its own ratio.
@@ -228,10 +235,35 @@ async def test_profile_without_bean_ratio_uses_its_own_target(
         "difluid_scale", "import_profile", {"profile": WITH_RATIO}, blocking=True,
         return_response=True,
     )
+    before = _state(hass, RATIO)
     await _select(hass, PROFILE, "Lungo")
-    assert _state(hass, RATIO) == "3.5"
-    assert _bean(entry, "b1")["ratios"]["Lungo"] == 3.5
-    assert _bean(entry, "b1")["profile"] == "Lungo"
+    # 1.0.0b3: Lungo's last phase ends the shot (ratio exit 3.5): no bean
+    # ratio applies to it and none is remembered; the target ratio stays.
+    assert _state(hass, RATIO) == before
+    # 0.9.0: the bean memory names an imported profile by its stable id.
+    lungo = entry.runtime_data.autostop.throttle.profiles.library.get("Lungo").id
+    assert lungo != "Lungo"
+    assert lungo not in _bean(entry, "b1")["ratios"]
+    assert _bean(entry, "b1")["profile"] == lungo
+    # A ratio at the top level of the JSON: up to 1.0.0b3 the starting
+    # value of the bean's ratio; since 1.0.0b4 the import makes it the last
+    # phase's stop exit (ratio >= 4): the profile's own target, no bean
+    # ratio, the target ratio stays.
+    top = {
+        "label": "Top",
+        "targets": [{"type": "ratio", "value": 4.0}],
+        "phases": [{"name": "brew", "duration": 60, "pump": 100}],
+    }
+    await hass.services.async_call(
+        "difluid_scale", "import_profile", {"profile": top}, blocking=True,
+        return_response=True,
+    )
+    await _select(hass, PROFILE, "Top")
+    assert _state(hass, RATIO) == before
+    top_profile = entry.runtime_data.autostop.throttle.profiles.library.get("Top")
+    assert top_profile.id not in _bean(entry, "b1")["ratios"]
+    assert "targets" not in top_profile.raw
+    assert top_profile.raw["phases"][-1]["targets"] == [{"type": "ratio", "operator": "gte", "value": 4.0}]
 
 
 async def test_bean_without_profile_keeps_the_active_one(
@@ -265,8 +297,8 @@ async def test_entry_1_3_migrates_and_old_format_still_read(
     the old format (written by an older version after a downgrade) is
     still read."""
     await _setup_beans(hass, entry, OLD["beans"], minor=3)
-    assert entry.minor_version == 4
-    assert [b["ratios"] for b in entry.options["beans"]] == [{"standard": 2.7}, {"allonge": 2.2}]
+    assert entry.minor_version == 5  # through 1.4 to 1.5 (0.8.0b2)
+    assert [_bean(entry, b)["ratios"] for b in ("b1", "b2")] == [{"standard": 2.7}, {"allonge": 2.2}]
     assert [b["ratio"] for b in entry.options["beans"]] == [2.7, 2.2]
     # Old format at 1.4 (no "ratios"): read as the ratio of its profile.
     hass.config_entries.async_update_entry(entry, options=dict(entry.options, beans=OLD["beans"]))

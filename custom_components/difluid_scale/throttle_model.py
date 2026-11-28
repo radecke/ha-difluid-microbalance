@@ -55,6 +55,7 @@ against the flow trend before the step extrapolated to that moment
 from __future__ import annotations
 
 from collections import deque
+from functools import partial
 import math
 from typing import Any
 
@@ -139,16 +140,18 @@ END_GUARD = 1.0  # s, plus the measured dead time beyond the flow lag
 END_BEHIND_GRAMS = 0.5
 END_BEHIND_FRAMES = 2
 END_GUARD_DEAD_SHARE = 0.25
-# A shot that hit the floor and still ended this much before the target
+# A shot that hit the pump minimum and still ended this much before the target
 # time is marked unreachable (grind finer, the pump alone cannot do it).
 UNREACHABLE_SLACK = 1.0  # s
+# Reason ``floor``: the pump was at the pump minimum F (1.0.0b2: the lowest
+# power at which it still delivers; it cannot go slower): grind finer.
 UNREACHABLE_FLOOR = "floor"
 UNREACHABLE_RATE = "rate_limit"
 UNREACHABLE_LATE = "late_trigger"
 # The first step was held at half the power because the pump model has
 # fewer than TRIGGER_FREE_COUNT samples (with learning off: always). Order
-# of the reasons: floor (the pump was at its minimum - neither learning nor
-# a slower cadence would have helped) before trigger_cap (the start was
+# of the reasons: floor (the pump was at the pump minimum - neither learning
+# nor a slower cadence would have helped; grind finer) before trigger_cap (the start was
 # held back; the later rate-limited corrections only catch up with that,
 # so learning is the user's lever) before rate_limit before late_trigger.
 UNREACHABLE_TRIGGER_CAP = "trigger_cap"
@@ -183,7 +186,6 @@ LOWER_MAX = 0.7
 FLOW_WANTED_MIN = 0.05  # g/s
 
 POWER_MAX = 100.0
-POWER_FLOOR_DEFAULT = 40.0
 TARGET_TIME_DEFAULT = 30.0
 POWER_STEP_DEFAULT = 1.0
 
@@ -236,8 +238,44 @@ EVENT_ENDED = "ended"
 THROTTLE_EVENT_TYPES = [EVENT_TRIGGERED, EVENT_CORRECTED, EVENT_ENDED]
 
 
+def pump_power(percent: float, pump_min: float) -> float:
+    """Profile % (0-100) -> physical % of the pump's maximum (1.0.0b2,
+    decision 0056): ``F + p / 100 x (100 - F)``; F = 0 (not measured): 1:1."""
+    f = min(POWER_MAX, max(0.0, pump_min))
+    p = min(POWER_MAX, max(0.0, percent))
+    return f + p / POWER_MAX * (POWER_MAX - f)
+
+
+def profile_percent(power: float, pump_min: float) -> float:
+    """Physical % -> profile % (the inverse of ``pump_power``, clamped to
+    0-100: a physical power below the pump minimum is 0 %)."""
+    f = min(POWER_MAX, max(0.0, pump_min))
+    if f >= POWER_MAX:
+        return POWER_MAX
+    return min(POWER_MAX, max(0.0, (power - f) / (POWER_MAX - f) * POWER_MAX))
+
+
+def model_power(
+    model: ThrottleModel, power: float, ratio: float, pump_min: float, raise_step: float
+) -> float:
+    """The physical power for ``ratio`` x the flow at physical ``power``
+    through the pump model, which works in PROFILE % (1.0.0b2, decision
+    0056: flow ~ 0 at 0 % = the pump minimum): ``power`` -> profile %,
+    ``model.power_for``, back with ``pump_power``. At 0 % the model has no
+    answer (any ratio of 0 is 0): a wanted rise is ``raise_step`` profile %
+    points, anything else stays at 0 %. F = 0: as without the pump minimum."""
+    base = profile_percent(power, pump_min)
+    if base <= 1e-6:
+        return pump_power(raise_step if ratio > 1.0 else 0.0, pump_min)
+    return pump_power(model.power_for(base, ratio), pump_min)
+
+
 class ThrottleModel:
-    """``Q(d) / Q(100) = (d / 100) ** gamma``, gamma learned by RLS."""
+    """``Q(p) / Q(100) = (p / 100) ** gamma``, gamma learned by RLS; ``p``
+    in profile % since 1.0.0b2 (0 % = the pump minimum, where the pump
+    delivers ~nothing; samples are converted with the pump minimum in effect
+    when they were taken; samples from before the pump minimum count as
+    taken at 0 %, i.e. unchanged)."""
 
     def __init__(self) -> None:
         """Start from the prior (flow proportional to power)."""
@@ -321,27 +359,62 @@ class ThrottleModel:
         return ThrottleModel.from_dict(self.to_dict())
 
 
+# Why a learning sample does not count (1.0.0b2): its step reaches the
+# pump minimum (0 % or below in profile %), where the profile-% model has
+# no flow to scale.
+SAMPLE_BELOW_PUMP_MIN = "below_pump_minimum"
+
+
+def sample_profile(
+    d_from: float, d_to: float, pump_min: float
+) -> tuple[float, float] | None:
+    """A step's powers (physical %) in profile % with ``pump_min``; None
+    when one of them lies at or below it (SAMPLE_BELOW_PUMP_MIN)."""
+    p_from = profile_percent(d_from, pump_min)
+    p_to = profile_percent(d_to, pump_min)
+    if p_from <= 1e-9 or p_to <= 1e-9:
+        return None
+    return round(p_from, 6), round(p_to, 6)
+
+
+def throttle_update(
+    model: ThrottleModel, entry: dict[str, Any], pump_min: float = 0.0
+) -> bool:
+    """Learn one stored sample. Samples are PHYSICAL % (``d_from``,
+    ``d_to``; all versions, 1.0.0b2 adds the shot's ``pump_min`` for
+    information); the model is fitted in profile % with the CURRENT pump
+    minimum, so entering or re-measuring it reinterprets what was learned
+    (``ThrottleControl.refit``). A step at or below it does not count."""
+    steps = sample_profile(entry["d_from"], entry["d_to"], pump_min)
+    if steps is None:
+        return False
+    return model.update(steps[0], steps[1], entry["ratio"])
+
+
 def _throttle_update(model: ThrottleModel, entry: dict[str, Any]) -> bool:
-    return model.update(entry["d_from"], entry["d_to"], entry["ratio"])
+    return throttle_update(model, entry, 0.0)
 
 
 def throttle_journal(
-    base: ThrottleModel | None = None, entries: list[dict[str, Any]] | None = None
+    base: ThrottleModel | None = None,
+    entries: list[dict[str, Any]] | None = None,
+    pump_min: float = 0.0,
 ) -> LearningJournal:
-    """A learning journal of the throttle model."""
+    """A learning journal of the throttle model (fitted with ``pump_min``)."""
     return LearningJournal(
         base,
         entries,
         factory=ThrottleModel,
-        update=_throttle_update,
+        update=partial(throttle_update, pump_min=pump_min),
         fields=THROTTLE_FIELDS,
     )
 
 
-def parse_throttle_journal(data: Any) -> LearningJournal | None:
+def parse_throttle_journal(data: Any, pump_min: float = 0.0) -> LearningJournal | None:
     """Restore a stored throttle journal (None if invalid)."""
     return LearningJournal.parse(
-        data, factory=ThrottleModel, update=_throttle_update, fields=THROTTLE_FIELDS
+        data, factory=ThrottleModel, update=partial(throttle_update, pump_min=pump_min),
+        fields=THROTTLE_FIELDS,
     )
 
 
@@ -598,13 +671,18 @@ class ShotThrottle:
         apply: bool = True,
         exponent: float = PREDICT_EXPONENT,
         learn: bool = True,
+        pump_min: float | None = None,
     ) -> None:
         """One shot. ``grid``: the pump entity's range (default 0-100 in
-        ``step``); ``floor`` in %; ``exponent`` the power-law exponent."""
+        ``step``); ``floor`` in %; ``exponent`` the power-law exponent.
+        ``pump_min`` (1.0.0b2): the pump minimum F the pump model's
+        profile % refer to (default: ``floor``; the integration passes F as
+        both; the simulation of a pump without a dead zone passes 0)."""
         self.target_time = target_time
         self.grid = grid if grid is not None else PowerGrid(0.0, 100.0, step)
         self.floor_setting = floor
         self.floor = self.grid.percent(self.grid.floor_value(floor))
+        self.pump_min = floor if pump_min is None else pump_min
         self.power_max = POWER_MAX
         self.model = model
         self.stop_model = stop_model
@@ -963,10 +1041,18 @@ class ShotThrottle:
             return None
         base = self._power_now
         have = flow if current is not None else self._flow_now(t, flow)
-        raw = self.model.power_for(base, wanted / have)
+        # The pump model in profile % (1.0.0b2), mapped back with F.
+        raw = model_power(self.model, base, wanted / have, self.pump_min, LEARN_STEP_MIN)
         limited = False
         # What the model asks for, before any limit (observe reports it).
-        wanted_floor = raw < self.floor - 1e-9
+        # In profile % the model never goes below F (0 %): pinned at the
+        # floor while still asking for less flow counts as needing it.
+        lower = wanted < have
+        pinned = lower and self.pump_min > 0 and raw <= pump_power(0.0, self.pump_min) + 1e-9
+        wanted_floor = raw < self.floor - 1e-9 or pinned
+        # The per-step limits act on PHYSICAL % (as before 1.0.0b2): in
+        # profile % they shrink the steps near F (fast shots ended seconds
+        # early) and x1.2 of 0 % could never raise the pump off F.
         if trigger and self.model.count < TRIGGER_FREE_COUNT:
             # Pump model not learned yet: the first step at most to
             # TRIGGER_MIN_SHARE of the current power (see there).
@@ -976,8 +1062,11 @@ class ShotThrottle:
         if not trigger:
             limited = raw < base * LOWER_MAX - 1e-9
             raw = _clamp(raw, base * LOWER_MAX, base * RAISE_MAX)
-        need_floor = raw < self.floor - 1e-9
         new = _clamp(self.grid.quantize(raw, self.floor_setting), self.floor, self.power_max)
+        need_floor = (
+            raw < self.floor - 1e-9 or pinned
+            or (lower and self.pump_min > 0 and new <= self.floor + 1e-9)
+        )
         if not self.apply:
             # Observe: only the trigger step, recorded.
             self.would_set = new
@@ -1016,7 +1105,10 @@ class ShotThrottle:
             else:
                 self._step = {
                     "t": t, "from": old, "to": new, "fit": fit, "fit_ratio": fit_ratio,
-                    "expected": self.model.flow_ratio(old, new) - 1.0,
+                    "expected": self.model.flow_ratio(
+                        profile_percent(old, self.pump_min),
+                        profile_percent(new, self.pump_min),
+                    ) - 1.0,
                     "onset": None, "run": 0, "run_t": None,
                 }
         elif self._step is not None:
@@ -1123,10 +1215,20 @@ class ShotThrottle:
             self.sample_reason = "no_flow"
             return
         ratio = flow / predicted
-        if not ThrottleModel.plausible(step["from"], step["to"], ratio):
+        # Checked in profile % with this shot's pump minimum (the model
+        # learns there, 1.0.0b2); stored in physical % with that F for
+        # information (refitted with the current F, ``throttle_update``).
+        steps = sample_profile(step["from"], step["to"], self.pump_min)
+        if steps is None:
+            self.sample_reason = SAMPLE_BELOW_PUMP_MIN
+            return
+        if not ThrottleModel.plausible(steps[0], steps[1], ratio):
             self.sample_reason = "outlier"
             return
-        self.sample = {"d_from": step["from"], "d_to": step["to"], "ratio": ratio}
+        self.sample = {
+            "d_from": step["from"], "d_to": step["to"], "ratio": ratio,
+            "pump_min": self.pump_min,
+        }
         self.sample_reason = None
 
     # ------------------------------------------------------------- end

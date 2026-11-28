@@ -34,6 +34,10 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 DOSE_AUTO = "auto"
+# 1.0.0b8: no dose weighed, the dose set in the number "Dose" was taken
+# (internal: a weighed dose found for the brew later replaces it; the card
+# does not mark it).
+DOSE_SET = "set"
 
 
 def brew_config_from_options(options: dict[str, Any]) -> BrewConfig:
@@ -261,8 +265,35 @@ class BrewHistory:
         switch_latency_unknown: bool = False,
         relay: dict[str, Any] | None = None,
         throttle: dict[str, Any] | None = None,
+        recipe: dict[str, Any] | None = None,
+        grind: float | None = None,
+        grind_step: float | None = None,
+        fallback_dose: float | None = None,
+        fallback_counted: bool = False,
     ) -> dict[str, Any]:
         """Store a finished brew, update totals, fire the bus event.
+
+        ``fallback_counted`` (1.0.0b9): the set dose was counted already by
+        the brew this one carries on (the same shot, split by a gap in the
+        scale data): it is the brew's dose (ratio), but it does not add to
+        ``coffee_total`` again. ``brew_count`` counts it like any stored
+        brew (as a carried shot with a weighed dose always did).
+
+        ``fallback_dose`` (1.0.0b8): the dose set at the brew's start (None:
+        not set). Without a weighed dose it is the brew's dose (the ratio
+        follows from it), ``dose_source: "set"``; a weighed dose always
+        wins, also one a continued brew brings later. A dose corrected by
+        hand (``dose_source: "manual"``) stays.
+
+        ``recipe`` (0.9.0): the recipe chosen at the brew's start ({"name",
+        "modified"}; None: none): stored as ``recipe`` (its name, None for
+        none) and ``recipe_modified: true`` when the settings differed from
+        it. A continued brew keeps its recipe like its bean.
+
+        ``grind`` (1.0.0b5): the grind setting at the brew's start, stored
+        as ``grind`` only when set (None: not set, nothing stored), with
+        the range's step then (``grind_step``: the decimals the brew card
+        shows); kept by a continued brew like the bean.
 
         ``relay``: the pump relay timing (``apply_relay``), ``throttle``: the
         pump throttle's record of the brew (None: off / nothing).
@@ -283,22 +314,30 @@ class BrewHistory:
         start = datetime.fromtimestamp(result.start, UTC).isoformat()
         if result.updated and (old := self.find_start(start)) is not None:
             brew = self._async_replace(
-                old, result, target, cut_at, switch_latency, relay, throttle
+                old, result, target, cut_at, switch_latency, relay, throttle,
+                fallback_dose,
             )
             if switch_latency_unknown and brew.get("switch_latency") is None:
                 brew["switch_latency_unknown"] = True
             return brew
+        dose, source = result.dose, DOSE_AUTO if result.dose is not None else None
+        already = 0.0
+        if dose is None and fallback_dose is not None and fallback_dose > 0:
+            dose, source = round(float(fallback_dose), 2), DOSE_SET
+            if fallback_counted:
+                already = dose
         brew = {
             "id": ulid_now(),
             "start": start,
             "duration": _duration(result, cut_at),
-            "dose": result.dose,
-            "dose_source": DOSE_AUTO if result.dose is not None else None,
+            "dose": dose,
+            "dose_source": source,
             "yield": result.yield_g,
-            "ratio": result.ratio,
+            "ratio": compute_ratio(dose, result.yield_g),
             # Most this brew ever added to coffee_total (dose corrections).
-            "counted_dose": result.dose or 0.0,
+            "counted_dose": dose or 0.0,
             "bean": bean,
+            "recipe": recipe.get("name") if recipe else None,
             "target": target["target"] if target else None,
             "target_source": target["target_source"] if target else None,
             "switch_latency": switch_latency,
@@ -306,6 +345,12 @@ class BrewHistory:
         }
         if switch_latency_unknown:
             brew["switch_latency_unknown"] = True
+        if recipe and recipe.get("modified"):
+            brew["recipe_modified"] = True
+        if grind is not None:
+            brew["grind"] = grind
+            if grind_step is not None:
+                brew["grind_step"] = grind_step
         if metrics := brew_metrics(brew["profile"]):
             brew["metrics"] = metrics
         apply_relay(brew, relay)
@@ -313,8 +358,8 @@ class BrewHistory:
         self.brews.append(brew)
         del self.brews[:-MAX_STORED_BREWS]
         self.brew_count += 1
-        if result.dose is not None:
-            self.coffee_total += result.dose
+        if dose is not None:
+            self.coffee_total += dose - already
         self._async_completed(brew, updated=False)
         return brew
 
@@ -350,6 +395,7 @@ class BrewHistory:
         switch_latency: float | None = None,
         relay: dict[str, Any] | None = None,
         throttle: dict[str, Any] | None = None,
+        fallback_dose: float | None = None,
     ) -> dict[str, Any]:
         brew["duration"] = _duration(result, cut_at)
         if switch_latency is not None:
@@ -375,6 +421,19 @@ class BrewHistory:
             brew["dose"] = result.dose
             brew["dose_source"] = DOSE_AUTO
             brew["counted_dose"] = round(max(counted, result.dose), 1)
+        elif (
+            brew.get("dose_source") != "manual"
+            and brew.get("dose") is None
+            and fallback_dose is not None
+            and fallback_dose > 0
+        ):
+            # 1.0.0b8: still no weighed dose: the dose set at the start.
+            dose = round(float(fallback_dose), 2)
+            counted = brew.get("counted_dose") or 0.0
+            self.coffee_total += max(0.0, dose - counted)
+            brew["dose"] = dose
+            brew["dose_source"] = DOSE_SET
+            brew["counted_dose"] = round(max(counted, dose), 1)
         brew["ratio"] = compute_ratio(brew.get("dose"), brew["yield"])
         self._async_completed(brew, updated=True)
         return brew
@@ -399,10 +458,15 @@ class BrewHistory:
                 "brew_id": brew["id"],
                 "start": brew["start"],
                 "dose": brew["dose"],
+                "dose_source": brew.get("dose_source"),
                 "yield": brew["yield"],
                 "ratio": brew["ratio"],
                 "duration": brew["duration"],
                 "bean": brew.get("bean"),
+                "recipe": brew.get("recipe"),
+                "recipe_modified": bool(brew.get("recipe_modified")),
+                "grind": brew.get("grind"),
+                "grind_step": brew.get("grind_step"),
                 "target": brew.get("target"),
                 "target_source": brew.get("target_source"),
                 "metrics": brew.get("metrics"),

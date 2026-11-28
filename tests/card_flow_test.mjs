@@ -302,6 +302,10 @@ function makeCard(config = {}) {
   assert.equal(card._targetText(38), "target 38.0 g");
   assert.equal(card._targetText(null), "");
   assert.equal(card._targetText(undefined), "");
+  // 1.0.0b3: a target from the profile's last phase exit says so.
+  assert.equal(card._targetText(48.6, "profile"), "target 48.6 g (profile)");
+  assert.equal(card._targetText(50.4, "ratio"), "target 50.4 g");
+  assert.equal(card._targetText(30, "yield"), "target 30.0 g");
   // Replay ticks carry no target: the stored brew's one stays.
   const replay = makeCard();
   replay._setLive({ replay: true, source: [[0, 0, 0]], target: 38, points: [] });
@@ -312,7 +316,7 @@ function makeCard(config = {}) {
   const src = await import("node:fs").then((fs) =>
     fs.readFileSync(path.join(here, "../custom_components/difluid_scale/www/difluid-brew-card.js"), "utf8")
   );
-  assert.match(src, /stat\(this\._t\("yield"\)[^\n]*this\._targetText\(summary\.target\)/);
+  assert.match(src, /stat\(this\._t\("yield"\)[^\n]*this\._targetText\(summary\.target, summary\.target_source\)/);
   assert.match(src, /\.stat-note \{[^}]*min-height: 1\.3em/);
   scenarios++;
 }

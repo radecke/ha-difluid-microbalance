@@ -25,7 +25,6 @@ from test_throttle_ha import Pump, _shot  # noqa: E402
 from custom_components.difluid_scale.const import DOMAIN  # noqa: E402
 from custom_components.difluid_scale.profiles import (  # noqa: E402
     BUILTINS,
-    POWER_FLOOR_DEFAULT,
     parse_profile,
 )
 from custom_components.difluid_scale.websocket import profile_definition  # noqa: E402
@@ -37,7 +36,7 @@ def test_card_fixture_matches_the_builtins() -> None:
     """The node test of the feature draws from this file: it must be what
     the websocket sends for the built-ins (and a valid imported profile)."""
     data = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    assert data["floor"] == POWER_FLOOR_DEFAULT
+    assert data["pump_min"] == 0.0
     assert data["language"] == "de"
     assert data["builtins"] == [profile_definition(p, "de") for p in BUILTINS]
     imported = data["imported"]
@@ -71,10 +70,10 @@ async def test_ws_profile_active_label_imported(
     target = registry.async_get_entity_id(
         "number", DOMAIN, f"{entry.runtime_data.address}_target_shot_time"
     )
-    floor = registry.async_get_entity_id(
+    pump_min = registry.async_get_entity_id(
         "number", DOMAIN, f"{entry.runtime_data.address}_throttle_floor"
     )
-    assert target and floor
+    assert target and pump_min
 
     # The active profile, found by the select's entity id.
     res = await _ws(hass, hass_ws_client, {"entity_id": SELECT})
@@ -89,24 +88,27 @@ async def test_ws_profile_active_label_imported(
     assert result["profile"]["phases"][0]["targets"] == [
         {"type": "volumetric", "operator": "gte", "value": 1.5}
     ]
-    assert result["floor"] == POWER_FLOOR_DEFAULT
+    assert result["pump_min"] == 0.0  # 1.0.0b2: not measured
     assert result["target_time_entity"] == target
-    assert result["floor_entity"] == floor
+    assert result["pump_min_entity"] == pump_min
+    # 1.0.0b2: the bloom is a pause (pump off), not a 0 % power.
+    assert [p["pause"] for p in result["profile"]["phases"]] == [False, True, False]
 
     # By label (case-insensitive); Zielzeit carries its throttle id.
     res = await _ws(hass, hass_ws_client, {"entity_id": SELECT, "label": "zielzeit"})
     assert res["result"]["profile"]["label"] == "target_time"
     assert res["result"]["profile"]["throttle"] == "target_time"
 
-    # An imported profile works the same; the floor follows its setting.
+    # An imported profile works the same; the pump minimum follows its
+    # setting.
     await _call(hass, "import_profile", {"profile": MINE}, response=False)
-    entry.runtime_data.autostop.throttle.set_floor(55)
+    entry.runtime_data.autostop.throttle.set_pump_min(55)
     res = await _ws(hass, hass_ws_client, {"entity_id": SELECT, "label": "Mein Profil"})
     prof = res["result"]["profile"]
     assert prof["builtin"] is False and prof["throttle"] is None
     assert [(p["power"], p["duration"]) for p in prof["phases"]] == [(50.0, 6.0), (100.0, 60.0)]
     assert prof["phases"][1]["transition_duration"] == 2.0
-    assert res["result"]["floor"] == 55
+    assert res["result"]["pump_min"] == 55
 
     # Also by entry id; any entity of the scale.
     res = await _ws(hass, hass_ws_client, {"entry_id": entry.entry_id})

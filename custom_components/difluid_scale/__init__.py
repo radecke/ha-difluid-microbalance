@@ -9,10 +9,19 @@ from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
-from .beans import migrate_bean_profiles, migrate_bean_ratios
+from .beans import (
+    absorb_bean_options,
+    migrate_bean_profiles,
+    migrate_bean_ratios,
+    parse_bean_states,
+)
 from .brews import BrewHistory, brew_config_from_options
 from .const import (
+    BEANS_STORAGE_KEY,
+    BEANS_STORAGE_VERSION,
     DOMAIN,
+    RECIPES_STORAGE_KEY,
+    RECIPES_STORAGE_VERSION,
     LEGACY_CONF_TARE_WINDOW,
     STOP_STORAGE_KEY,
     STOP_STORAGE_VERSION,
@@ -24,8 +33,10 @@ from .issues import (
     async_clear_profile_issues,
     async_clear_stop_switch_issue,
     async_clear_switch_latency_issue,
+    async_clear_target_yield_issue,
 )
 from .services import async_register_services
+from .profile_editor import async_register_editor
 from .websocket import async_register_websocket
 
 PLATFORMS: list[Platform] = [
@@ -44,6 +55,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the websocket API, the services and the brew card once."""
     async_register_websocket(hass)
+    async_register_editor(hass)
     async_register_services(hass)
     await async_register_card(hass)
     return True
@@ -55,8 +67,13 @@ async def async_migrate_entry(hass: HomeAssistant, entry: DifluidConfigEntry) ->
     is kept. 1.2 -> 1.3 (0.7.0b5): a bean's default pump profile naming a
     built-in by its old German label names it by its id. 1.3 -> 1.4
     (0.7.0b6): a bean's ratio becomes its ratio for its pump profile
-    (Standard without one) in ``ratios`` (``ratio`` stays). A newer major
-    version is refused (downgrade)."""
+    (Standard without one) in ``ratios`` (``ratio`` stays). 1.4 -> 1.5
+    (0.8.0b2): the beans' runtime values (profile, ratios, marker) move to
+    the integration's bean store, the options keep the definitions
+    (``ratio`` = the Standard ratio, older versions need it); the store
+    first, then the options: a run repeated after a crash in between merges
+    the same values again, nothing is lost. A newer major version is refused
+    (downgrade)."""
     if entry.version > 1:
         return False
     if entry.version == 1 and entry.minor_version < 2:
@@ -74,6 +91,22 @@ async def async_migrate_entry(hass: HomeAssistant, entry: DifluidConfigEntry) ->
         hass.config_entries.async_update_entry(
             entry, options=migrate_bean_ratios(entry.options), minor_version=4
         )
+    if entry.version == 1 and entry.minor_version < 5:
+        store: Store[dict] = Store(
+            hass, BEANS_STORAGE_VERSION, BEANS_STORAGE_KEY.format(entry.entry_id)
+        )
+        data = dict(await store.async_load() or {})
+        states, options = absorb_bean_options(
+            entry.options, parse_bean_states(data.get("beans"))
+        )
+        if options is not None:
+            data["beans"] = states
+            await store.async_save(data)
+            hass.config_entries.async_update_entry(
+                entry, options=options, minor_version=5
+            )
+        else:
+            hass.config_entries.async_update_entry(entry, minor_version=5)
     return True
 
 
@@ -139,7 +172,14 @@ async def async_remove_entry(hass: HomeAssistant, entry: DifluidConfigEntry) -> 
     async_clear_switch_latency_issue(hass, entry.entry_id)
     async_clear_cut_failed_issue(hass, entry.entry_id)
     async_clear_profile_issues(hass, entry.entry_id)
+    async_clear_target_yield_issue(hass, entry.entry_id)
     await BrewHistory(hass, entry.entry_id, lambda: None).async_remove()
     await Store(
         hass, STOP_STORAGE_VERSION, STOP_STORAGE_KEY.format(entry.entry_id)
+    ).async_remove()
+    await Store(
+        hass, BEANS_STORAGE_VERSION, BEANS_STORAGE_KEY.format(entry.entry_id)
+    ).async_remove()
+    await Store(
+        hass, RECIPES_STORAGE_VERSION, RECIPES_STORAGE_KEY.format(entry.entry_id)
     ).async_remove()

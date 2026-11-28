@@ -111,7 +111,7 @@
         "name": "Stop deviation",
         "state_attributes": {
           "target": {
-            "name": "Target yield"
+            "name": "Target"
           },
           "cut_weight": {
             "name": "Weight at cut"
@@ -150,7 +150,9 @@
             "name": "Target source",
             "state": {
               "ratio": "Ratio × dose",
-              "yield": "Fixed target yield"
+              "yield": "Fixed target yield (until 1.0.0b8)",
+              "profile": "Last phase exit of the profile",
+              "none": "No target"
             }
           },
           "dose": {
@@ -207,7 +209,8 @@
               "no_first_drop": "Cup not tared",
               "pump_unavailable": "Pump power entity unavailable",
               "no_pump": "No pump power entity configured",
-              "timer_after_first_drop": "Scale timer started after the first drop"
+              "timer_after_first_drop": "Scale timer started after the first drop",
+              "no_pump_minimum": "Pump minimum not measured"
             }
           },
           "prediction_exponent": {
@@ -257,12 +260,12 @@
             "name": "Would have set"
           },
           "would_need_floor": {
-            "name": "Would have needed the floor"
+            "name": "Would have needed the pump minimum"
           },
           "unreachable_reason": {
             "name": "Unreachable because",
             "state": {
-              "floor": "Floor reached",
+              "floor": "Pump minimum reached",
               "rate_limit": "Corrections limited",
               "late_trigger": "Triggered too late",
               "trigger_cap": "Pump not learned – enable learning"
@@ -344,17 +347,21 @@
               "cup_lifted": "Cup lifted before the drips settled",
               "switch_latency_unknown": "Stop switch latency unknown",
               "delayed_data": "Delayed scale data",
-              "cut_failed": "Cut failed (gave up)"
+              "cut_failed": "Cut failed (gave up)",
+              "no_target": "No target",
+              "cut_skipped": "Cut skipped (weight far above the target)"
             }
           },
           "target": {
-            "name": "Target yield"
+            "name": "Target"
           },
           "target_source": {
             "name": "Target source",
             "state": {
               "ratio": "Ratio × dose",
-              "yield": "Fixed target yield"
+              "yield": "Fixed target yield (until 1.0.0b8)",
+              "profile": "Last phase exit of the profile",
+              "none": "No target"
             }
           },
           "dose": {
@@ -383,6 +390,31 @@
           },
           "attempt": {
             "name": "Attempt"
+          },
+          "dose_source": {
+            "name": "Dose source",
+            "state": {
+              "auto": "Weighed",
+              "set": "Set (number Dose)"
+            }
+          },
+          "weight": {
+            "name": "Weight"
+          },
+          "profile": {
+            "name": "Pump profile"
+          },
+          "ratio": {
+            "name": "Target ratio"
+          },
+          "prepared": {
+            "name": "Prepare brew was on"
+          },
+          "reason": {
+            "name": "Reason",
+            "state": {
+              "handover_expired": "Not retried after a long Home Assistant downtime"
+            }
           }
         }
       },
@@ -445,12 +477,12 @@
             "name": "Would have set"
           },
           "would_need_floor": {
-            "name": "Would have needed the floor"
+            "name": "Would have needed the pump minimum"
           },
           "unreachable_reason": {
             "name": "Unreachable because",
             "state": {
-              "floor": "Floor reached",
+              "floor": "Pump minimum reached",
               "rate_limit": "Corrections limited",
               "late_trigger": "Triggered too late",
               "trigger_cap": "Pump not learned – enable learning"
@@ -549,14 +581,32 @@
             }
           }
         }
+      },
+      "recipe": {
+        "name": "Recipe",
+        "state": {
+          "none": "—"
+        },
+        "state_attributes": {
+          "modified": {
+            "name": "Modified",
+            "state": {
+              "true": "Yes",
+              "false": "No"
+            }
+          },
+          "modified_fields": {
+            "name": "Modified settings"
+          },
+          "recipe_id": {
+            "name": "Recipe ID"
+          }
+        }
       }
     },
     "number": {
       "dose_correction": {
         "name": "Dose correction"
-      },
-      "target_yield": {
-        "name": "Target yield"
       },
       "target_ratio": {
         "name": "Target ratio"
@@ -565,15 +615,43 @@
         "name": "Target shot time",
         "state_attributes": {
           "effective": {
-            "name": "For the active bean"
+            "name": "In effect"
+          },
+          "global": {
+            "name": "Global setting"
           }
         }
       },
       "throttle_floor": {
-        "name": "Pump throttle floor"
+        "name": "Pump minimum"
       },
       "standard_pump_power": {
         "name": "Standard pump power"
+      },
+      "allonge_flow": {
+        "name": "Allongé flow target"
+      },
+      "full_flow": {
+        "name": "Flow at 100 %"
+      },
+      "grind_setting": {
+        "name": "Grind setting",
+        "state_attributes": {
+          "in_range": {
+            "name": "In range"
+          }
+        }
+      },
+      "fallback_dose": {
+        "name": "Dose",
+        "state_attributes": {
+          "in_range": {
+            "name": "In range"
+          },
+          "first_step": {
+            "name": "First step"
+          }
+        }
       }
     }
   },
@@ -652,15 +730,46 @@
     },
     "profile_unknown": {
       "message": "No pump profile “{label}”."
+    },
+    "recipe_name_empty": {
+      "message": "Enter a name for the recipe."
+    },
+    "recipe_name_too_long": {
+      "message": "The recipe name is longer than {max} characters."
+    },
+    "recipe_name_reserved": {
+      "message": "“{name}” is not allowed as a recipe name."
+    },
+    "recipe_name_taken": {
+      "message": "A recipe “{name}” already exists."
+    },
+    "recipe_unknown": {
+      "message": "No recipe “{recipe}”."
+    },
+    "recipe_none_chosen": {
+      "message": "No recipe is chosen: give a name to save the settings as a new recipe."
+    },
+    "recipe_no_profile": {
+      "message": "There is no active pump profile to save."
+    },
+    "bean_in_recipe": {
+      "message": "The bean “{bean}” is used by the recipes {recipes}; delete or change them first."
+    },
+    "profile_in_recipe": {
+      "message": "The pump profile “{label}” is used by the recipes {recipes}; delete or change them first."
+    },
+    "clear_value_unsupported": {
+      "message": "{entity_id} has no value to clear: only the 'Grind setting' and 'Dose' of a DiFluid scale can be cleared."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Options",
-        "description": "Brew detection and the auto-stop switch, or the bean profiles. A bean profile stores a target ratio per bean: choose the bean with the entity 'Bean' and the target ratio follows; changing 'Target ratio' while a bean is active updates its profile.",
+        "description": "Brew detection and the auto-stop switch, the grind setting range, or the bean profiles. A bean profile stores a target ratio per bean: choose the bean with the entity 'Bean' and the target ratio follows; changing 'Target ratio' while a bean is active updates its profile.",
         "menu_options": {
           "detection": "Brew detection and stop switch",
+          "grind": "Grind setting range",
           "add_bean": "Add bean profile",
           "edit_bean": "Edit bean profile",
           "delete_bean": "Delete bean profile"
@@ -686,12 +795,26 @@
           "min_duration": "Timer runs shorter than this are not saved as brews, e.g. a quick flush or an accidental timer start.",
           "min_yield": "Runs that end with less than this in the cup are not saved as brews, e.g. the timer ran without coffee.",
           "dose_min": "How the dose is found: put the dosing cup or portafilter on the scale, tare, add the beans. The last weight that stays stable inside this range before the brew counts as the dose. Set the range around your usual dose (default 12–25 g).",
-          "dose_max": "Upper end of the dose range (see above). Heavier stable weights, e.g. a full cup, are not taken as the dose.",
+          "dose_max": "Upper end of the dose range (see above). Heavier stable weights, e.g. a full cup, are not taken as the dose. The range is also the range of the number 'Dose' (the dose a brew gets when none was weighed).",
           "stability_tolerance": "How much the weight may wobble and still count as stable when detecting the dose.",
           "stability_seconds": "How long the weight has to stay stable to count as the dose.",
           "dose_lookback_minutes": "Only weight plateaus this recent before the brew can become its dose; older ones are ignored.",
-          "stop_switch": "Optional. A switch that ends the shot when turned off, usually the smart plug of the espresso machine. During a brew the integration turns it off early enough that the cup ends on the target once the drips have settled, and learns the machine's delay and drip from every shot. Set the target with the entities 'Target ratio' (ratio × detected dose) or 'Target yield' (fixed grams, also used when no dose was detected). Leave empty to disable the auto-stop.",
+          "stop_switch": "Optional. A switch that ends the shot when turned off, usually the smart plug of the espresso machine. During a brew the integration turns it off early enough that the cup ends on the target once the drips have settled, and learns the machine's delay and drip from every shot. The target is the entity 'Target ratio' × the dose, or a 'weight ≥' / 'ratio ≥' exit in the last phase of the pump profile. A brew without a target is not stopped and reported by the 'Auto-stop' event ('No target'). Leave empty to disable the auto-stop.",
           "pump_power": "Optional, experimental. A number entity that sets the pump power (e.g. a phase or pulse-skip dimmer in the pump circuit). Its range (min to max) is used as 0-100 %. With it and the stop switch, the pump throttle can slow down a shot that would end too early (entity 'Pump throttle': off, observe, throttle). The pump must fall back to full power on its own when Home Assistant is unreachable. Leave empty if your machine has no such control: the throttle then only observes."
+        }
+      },
+      "grind": {
+        "title": "Grind setting",
+        "description": "Range and step of the number 'Grind setting' (your grinder's scale, e.g. 0–40 in steps of 0.5). Recipes store the grind setting, and every brew records it. Changing the range changes no stored value: a grind setting outside the new range stays as it is and is shown as outside.",
+        "data": {
+          "grind_min": "Minimum",
+          "grind_max": "Maximum",
+          "grind_step": "Step"
+        },
+        "data_description": {
+          "grind_min": "Lowest grind setting.",
+          "grind_max": "Highest grind setting; above the minimum.",
+          "grind_step": "Increment of the − / + buttons, e.g. 1, 0.5 or 0.1; the steps from the minimum must reach the maximum exactly."
         }
       },
       "add_bean": {
@@ -750,7 +873,12 @@
       "bean_name_empty": "Enter a name.",
       "bean_name_taken": "A bean with this name already exists.",
       "bean_name_reserved": "This name is reserved (“no bean”, unknown, unavailable).",
-      "bean_name_too_long": "At most 60 characters."
+      "bean_name_too_long": "At most 60 characters.",
+      "bean_in_recipe": "This bean is used by the recipes {recipes}; delete or change them first.",
+      "grind_range": "The maximum must be above the minimum.",
+      "grind_step": "The step must be above 0.",
+      "grind_step_range": "The step must fit the range a whole number of times (from the minimum to the maximum).",
+      "grind_decimals": "At most 3 decimals."
     },
     "abort": {
       "unknown_bean": "The bean profile no longer exists."
@@ -796,7 +924,7 @@
           "description": "Seconds from the brew start at which the stop switch was turned off."
         },
         "target": {
-          "name": "Target yield",
+          "name": "Target",
           "description": "Optional: target of that brew; only used for the deviation in the response."
         },
         "switch_latency": {
@@ -910,6 +1038,56 @@
           "description": "Config entry of the scale. Only needed with more than one scale."
         }
       }
+    },
+    "save_recipe": {
+      "name": "Save recipe",
+      "description": "Saves the current bean, pump profile, brew ratio and the profile's settings as a recipe. Without a name the chosen recipe is overwritten; with a name a new recipe is made and chosen.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "Name of a new recipe. Empty: overwrite the chosen recipe."
+        },
+        "config_entry_id": {
+          "name": "Scale",
+          "description": "Config entry of the scale. Only needed with more than one scale."
+        }
+      }
+    },
+    "rename_recipe": {
+      "name": "Rename recipe",
+      "description": "Gives a recipe a new name.",
+      "fields": {
+        "recipe": {
+          "name": "Recipe",
+          "description": "Name (or ID) of the recipe."
+        },
+        "name": {
+          "name": "New name",
+          "description": "The recipe's new name."
+        },
+        "config_entry_id": {
+          "name": "Scale",
+          "description": "Config entry of the scale. Only needed with more than one scale."
+        }
+      }
+    },
+    "delete_recipe": {
+      "name": "Delete recipe",
+      "description": "Deletes a recipe. If it was chosen, no recipe is chosen afterwards; the settings stay as they are.",
+      "fields": {
+        "recipe": {
+          "name": "Recipe",
+          "description": "Name (or ID) of the recipe."
+        },
+        "config_entry_id": {
+          "name": "Scale",
+          "description": "Config entry of the scale. Only needed with more than one scale."
+        }
+      }
+    },
+    "clear_value": {
+      "name": "Clear value",
+      "description": "Leaves the number 'Grind setting' or 'Dose' without a value (state unknown, '—' in the tile). Other numbers of the integration are skipped when reached through an area, device or label, and refused when named."
     }
   },
   "issues": {
@@ -923,11 +1101,11 @@
     },
     "profile_bloom_scale_auto_stop": {
       "title": "Pump profile {profile} of {name}: turn off the scale's auto stop timing",
-      "description": "The active pump profile {profile} has a phase with the pump off (0 %, a bloom), and the scale's own *Auto stop timing* is on. The scale may stop its timer while no coffee flows, which ends the brew – and with it the auto-stop – in the middle of the shot. Turn off the switch *Auto stop timing* of {name}, or choose a profile without a 0 % phase. This message disappears by itself."
+      "description": "The active pump profile {profile} has a pause (pump off), and the scale's own *Auto stop timing* is on. The scale may stop its timer while no coffee flows, which ends the brew – and with it the auto-stop – in the middle of the shot. Turn off the switch *Auto stop timing* of {name}, or choose a profile without a pause. This message disappears by itself."
     },
     "profile_bloom_pump_min": {
       "title": "Pump profile {profile} of {name}: the pump cannot be switched off",
-      "description": "The active pump profile {profile} has a phase with the pump off (0 %, a bloom), but the pump power entity `{entity_id}` cannot go below {min} (its minimum). That phase runs at the minimum instead – a slow preinfusion, not a bloom. Allow 0 on the pump entity (e.g. in its ESPHome configuration) or choose a profile without a 0 % phase. This message disappears by itself."
+      "description": "The active pump profile {profile} has a pause (pump off), but the pump power entity `{entity_id}` cannot go below {min} (its minimum). The pause runs at the minimum instead – a slow preinfusion, not a bloom. Allow 0 on the pump entity (e.g. in its ESPHome configuration) or choose a profile without a pause. This message disappears by itself."
     },
     "auto_stop_cut_failed": {
       "title": "Auto-stop of {name} could not switch the machine off",
@@ -940,6 +1118,14 @@
     "auto_stop_cut_failed_pump": {
       "title": "Auto-stop of {name} could not switch the machine off",
       "description": "The auto-stop of {name} tried {attempts} times within 2 minutes to turn off `{entity_id}` and failed every time, so the shot may have run on. The pump power was set back to full power. Check the switch (connection, power) and turn the machine off by hand if it still runs. This message disappears when the switch reports off or at the next successful auto-stop."
+    },
+    "pump_minimum_not_measured": {
+      "title": "Pump minimum of {name} not measured: {profile} only observes",
+      "description": "The pump throttle is set to *throttle* and the active profile {profile} slows the pump down, but the *Pump minimum* of {name} is 0 (not measured). Without it the throttle could drive the pump below the power at which it still delivers, so it only observes (nothing is set). Measure the pump minimum – the lowest pump power at which water still comes out of the group with the portafilter removed – and enter it in the number *Pump minimum* of {name}. Profile powers are then scaled onto the range from the pump minimum to 100 %. This message disappears by itself once a pump minimum is set or another mode or profile is chosen."
+    },
+    "target_yield_removed": {
+      "title": "Target yield of {name} was removed",
+      "description": "The fixed target yield of {name} ({grams} g) no longer exists: it was removed with the update, because a target in grams now comes from the pump profile. The auto-stop now stops at the target ratio × the dose. A brew without a dose (nothing weighed, no set dose with Prepare brew on) has no target and is not stopped. To stop at {grams} g again, give the last phase of your pump profile an exit \"weight ≥ {grams} g\" in the profile editor. You can ignore this message once you have read it."
     }
   },
   "selector": {

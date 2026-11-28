@@ -996,7 +996,7 @@ async def test_options_flow(hass: HomeAssistant, entry, no_ble, lovelace, clock)
     await _setup(hass, entry)
     result = await hass.config_entries.options.async_init(entry.entry_id)
     # No bean profiles yet: nothing to edit or delete.
-    assert result["menu_options"] == ["detection", "add_bean"]
+    assert result["menu_options"] == ["detection", "grind", "add_bean"]
     result = await _options_step(hass, entry, "detection")
     assert result["type"] == "form"
     result = await hass.config_entries.options.async_configure(
@@ -1067,7 +1067,13 @@ async def test_no_lovelace_does_not_crash(hass: HomeAssistant, caplog) -> None:
 # The stop switch: a smart plug (attributes like a live one, neutral name).
 PLUG = "switch.coffee_machine"
 PLUG_ATTRS = {"friendly_name": "Coffee machine"}
-TARGET = "number.microbalance_target_yield"
+# 1.0.0b9: the target yield number is gone; targets in these tests are
+# the target ratio x the weighed dose.
+RATIO = "number.microbalance_target_ratio"
+DOSE = 18.0
+# The target yield number of 1.0.0b8 and older (removed from the entity
+# registry at setup since 1.0.0b9): migration tests only.
+LEGACY_TARGET = "number.microbalance_target_yield"
 STOP_SENSORS = (
     "sensor.microbalance_learned_stop_latency",
     "sensor.microbalance_stop_drip",
@@ -1168,8 +1174,10 @@ async def _setup_autostop(
     hass.config_entries.async_update_entry(entry, options=options)
     await _setup(hass, entry)
     calls = mock_plug(hass, latency=latency, report=report)
+    # 1.0.0b9: no fixed target yield any more; ``target`` grams come from
+    # the target ratio x the dose the shots weigh (``_auto_shot``: 18 g).
     await hass.services.async_call(
-        "number", "set_value", {"entity_id": TARGET, "value": target}, blocking=True
+        "number", "set_value", {"entity_id": RATIO, "value": target / DOSE}, blocking=True
     )
     return calls
 
@@ -1273,7 +1281,7 @@ async def test_autostop_cuts_once_learns_and_persists(
 ) -> None:
     calls = await _setup_autostop(hass, entry, PLUG, 38.0)
     coord = entry.runtime_data
-    assert _state(hass, TARGET) == "38.0"
+    assert hass.states.get(LEGACY_TARGET) is None  # gone since 1.0.0b9
     assert _state(hass, "sensor.microbalance_learned_stop_latency") == "1.0"
     assert _state(hass, "sensor.microbalance_stop_drip") == "0.3"
     assert _state(hass, "sensor.microbalance_stop_learning_samples") == "0"
@@ -1321,7 +1329,8 @@ async def test_autostop_cuts_once_learns_and_persists(
     assert hass_storage[key]["data"]["model"] == model
     coord = entry.runtime_data
     assert coord.autostop.model.to_dict() == model
-    assert coord.autostop.target == 38.0 and _state(hass, TARGET) == "38.0"
+    assert round(coord.autostop.ratio * DOSE, 1) == 38.0
+    assert hass.states.get(LEGACY_TARGET) is None
     assert _state(hass, "sensor.microbalance_stop_learning_samples") == "1"
 
     # Second shot learns again; the switch is turned off once more.
@@ -1736,16 +1745,18 @@ async def test_learn_stop_from_brew_service(
     assert hass_storage[key]["data"]["model"]["count"] == 2
 
 
-RATIO = "number.microbalance_target_ratio"
 
 
-async def test_autostop_target_ratio_uses_dose_else_fixed_yield(
+async def test_autostop_target_ratio_uses_dose_else_no_target(
     hass: HomeAssistant, entry, no_ble, lovelace, clock
 ) -> None:
-    """Ratio x detected dose is the target; without a dose the fixed target
-    yield is the fallback."""
+    """Ratio x detected dose is the target; without a dose there is no
+    target (1.0.0b9: no fixed target yield): no cut, and the event
+    ``no_target`` fires once for that brew."""
     calls = await _setup_autostop(hass, entry, PLUG, 30.0)
     coord = entry.runtime_data
+    events: list[tuple[str, dict]] = []
+    coord.autostop.async_add_event_listener(lambda k, d: events.append((k, d)))
     await hass.services.async_call(
         "number", "set_value", {"entity_id": RATIO, "value": 2.0}, blocking=True
     )
@@ -1756,18 +1767,23 @@ async def test_autostop_target_ratio_uses_dose_else_fixed_yield(
     last = coord.autostop.last
     assert last is not None, last
     assert last["target"] == 36.0 and last["target_source"] == "ratio", last
-    assert last["dose"] == 18.0, last
+    assert last["dose"] == 18.0 and last["dose_source"] == "auto", last
     assert 33.0 <= last["cut_weight"] <= 36.0, last
+    assert "no_target" not in [k for k, _ in events]
 
-    # Second shot: no dose weighed -> fixed target yield (30 g).
+    # Second shot: no dose weighed -> no target, no cut, one event.
     clock.t += 120
     scale2 = Scale(coord, clock)
     scale2.calls = calls
-    assert await _auto_shot(hass, scale2, dose=None) is not None
-    last = coord.autostop.last
-    assert last["target"] == 30.0 and last["target_source"] == "yield", last
-    assert last["dose"] is None, last
-    assert len(calls) == 2
+    assert await _auto_shot(hass, scale2, dose=None) is None
+    assert len(calls) == 1
+    no_target = [d for k, d in events if k == "no_target"]
+    assert len(no_target) == 1, events
+    assert no_target[0]["target"] is None and no_target[0]["target_source"] == "none"
+    assert no_target[0]["ratio"] == 2.0 and no_target[0]["dose"] is None
+    assert no_target[0]["profile"] == "standard"
+    live = coord.live_snapshot()
+    assert live["target"] is None and live["target_source"] == "none"
 
 
 async def test_autostop_ratio_without_dose_and_no_yield_does_not_cut(

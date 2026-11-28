@@ -14,18 +14,42 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from .brews import BrewHistory, brew_summary
 from .const import DOMAIN, SIGNAL_BREWS_UPDATED, SIGNAL_LIVE
 from .coordinator import DifluidConfigEntry
+from .recipes import dose_config, grind_config
 from .profiles import (
+    PARAMS,
     PROFILE_STANDARD,
     Profile,
     display_name,
     label_key,
     phase_display_name,
+    manual_stop,
+    stop_exits,
+    stop_param_keys,
 )
 
 _TARGET = {
     vol.Optional("entry_id"): str,
     vol.Optional("device_id"): str,
 }
+
+
+def param_info(profile: Profile, language: str | None) -> dict[str, dict[str, Any]]:
+    """An own profile's parameters for people (1.0.0): key -> the phase's
+    name, the field ("power", "flow", "duration", "target") and, for an
+    exit, its type."""
+    out: dict[str, dict[str, Any]] = {}
+    for param in profile.own_params:
+        if param.phase >= len(profile.phases):
+            continue
+        phase = profile.phases[param.phase]
+        info: dict[str, Any] = {"phase": phase.name, "field": param.field}
+        if param.field.startswith("targets["):
+            n = int(param.field[len("targets[")])
+            info["field"] = "target"
+            if n < len(phase.targets):
+                info["target_type"] = phase.targets[n].type
+        out[param.key] = info
+    return out
 
 
 @callback
@@ -36,6 +60,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_subscribe)
     websocket_api.async_register_command(hass, ws_subscribe_live)
     websocket_api.async_register_command(hass, ws_profile)
+    websocket_api.async_register_command(hass, ws_recipes)
 
 
 @callback
@@ -209,6 +234,32 @@ def ws_subscribe_live(
     _forward(coordinator.ready_snapshot())
 
 
+def _entry_of(hass: HomeAssistant, msg: dict[str, Any]) -> DifluidConfigEntry | None:
+    """The loaded entry of ``entity_id`` (an entity of this integration),
+    else of entry_id / device_id (or the only one)."""
+    if entity_id := msg.get("entity_id"):
+        reg = er.async_get(hass).async_get(entity_id)
+        if reg is None or reg.platform != DOMAIN or not reg.config_entry_id:
+            return None
+        return next(
+            (
+                e
+                for e in hass.config_entries.async_loaded_entries(DOMAIN)
+                if e.entry_id == reg.config_entry_id
+            ),
+            None,
+        )
+    return resolve_entry(hass, msg)
+
+
+def _param_entities(registry: er.EntityRegistry, address: str) -> dict[str, str | None]:
+    """The number entity of each profile parameter (same key)."""
+    return {
+        key: registry.async_get_entity_id("number", DOMAIN, f"{address}_{key}")
+        for key in PARAMS
+    }
+
+
 def profile_definition(profile: Profile, language: str | None = None) -> dict[str, Any]:
     """A validated profile as the profile preview feature draws it: the
     parsed phases (defaults filled in, imported and built-in alike).
@@ -229,7 +280,9 @@ def profile_definition(profile: Profile, language: str | None = None) -> dict[st
                 "name": phase_display_name(profile, p.name, language),
                 "key": p.name,
                 "duration": p.duration,
+                # Profile % (1.0.0b2); a pause has power 0 and ``pause``.
                 "power": p.power,
+                "pause": p.pause,
                 "flow": p.flow,
                 "transition": p.transition,
                 "transition_duration": p.transition_duration,
@@ -240,6 +293,12 @@ def profile_definition(profile: Profile, language: str | None = None) -> dict[st
             }
             for p in profile.phases
         ],
+        # 1.0.0b3: the last phase's exits that end the shot (the auto-stop's
+        # target instead of the Brew Ratio): [{"type", "value"}], [] = none.
+        "stop_exits": [{"type": t.type, "value": t.value} for t in stop_exits(profile)],
+        # 1.0.0b4: an own profile without stop exits is stopped by hand (no
+        # target, no Brew Ratio; the tile shows "Manual" instead).
+        "manual_stop": manual_stop(profile),
     }
 
 
@@ -263,23 +322,11 @@ def ws_profile(
     """A pump profile's definition for the profile preview tile feature
     (0.7.0b3): the active one, or ``label``. The scale is found by
     ``entity_id`` (an entity of this integration, e.g. the profile select)
-    or entry_id / device_id. With the throttle floor (phase powers are
-    clamped to it) and the target shot time number of the same entry."""
+    or entry_id / device_id. With the pump minimum (1.0.0b2: phase powers
+    are profile % scaled onto [pump_min, 100]; the preview's y axis is
+    profile %) and the target shot time number of the same entry."""
     registry = er.async_get(hass)
-    entry = None
-    if entity_id := msg.get("entity_id"):
-        reg = registry.async_get(entity_id)
-        if reg is not None and reg.platform == DOMAIN and reg.config_entry_id:
-            entry = next(
-                (
-                    e
-                    for e in hass.config_entries.async_loaded_entries(DOMAIN)
-                    if e.entry_id == reg.config_entry_id
-                ),
-                None,
-            )
-    else:
-        entry = resolve_entry(hass, msg)
+    entry = _entry_of(hass, msg)
     if entry is None:
         _not_found(connection, msg["id"])
         return
@@ -291,10 +338,12 @@ def ws_profile(
     if profile is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Unknown profile")
         return
+    # As it runs: with its parameters' settings (0.9.0, Allongé's flow).
+    profile = profiles.effective(profile)
     target_entity = registry.async_get_entity_id(
         "number", DOMAIN, f"{coordinator.address}_target_shot_time"
     )
-    floor_entity = registry.async_get_entity_id(
+    pump_min_entity = registry.async_get_entity_id(
         "number", DOMAIN, f"{coordinator.address}_throttle_floor"
     )
     standard_entity = registry.async_get_entity_id(
@@ -308,14 +357,110 @@ def ws_profile(
         {
             "entry_id": entry.entry_id,
             "profile": profile_definition(profile, msg.get("language") or hass.config.language),
-            "floor": throttle.floor,
-            "floor_entity": floor_entity,
+            # 1.0.0b2: the pump minimum (physical %, 0 = not measured).
+            "pump_min": throttle.pump_min,
+            # 1.0.0: the measured flow at 100 % (g/s, None: not measured).
+            "full_flow": throttle.full_flow,
+            "pump_min_entity": pump_min_entity,
             "target_time_entity": target_entity,
             "standard_power_entity": standard_entity,
             "ratio_entity": ratio_entity,
+            # 0.9.0: the profile's parameters (recipe values) and their
+            # numbers.
+            "params": list(profile.x_params),
+            # 1.0.0b3: those of them that hold a stop exit's value (the
+            # read-only target row is marked when a recipe differs in one).
+            "stop_param_keys": stop_param_keys(profile),
+            "param_entities": _param_entities(registry, coordinator.address),
             # The pump power is really controlled (mode throttle, usable
             # pump entity): else the Standard power has no effect.
             "pump_controllable": throttle.pump_controllable,
-            "auto_stop_target": coordinator.autostop.enabled,
+            # For the requested profile (1.0.0b3: its own stop exits).
+            "auto_stop_target": coordinator.autostop.enabled_for(profile),
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/recipes",
+        vol.Optional("entity_id"): cv.entity_id,
+        vol.Optional("language"): str,
+        **_TARGET,
+    }
+)
+@callback
+def ws_recipes(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """The recipes of a scale (0.9.0), the chosen one, where the current
+    settings differ from it, and the current settings as "save" or "save as
+    new recipe" would store them (``current``). Beans and profiles with
+    their names; built-in profile names in ``language``. The scale is found
+    by ``entity_id`` (an entity of this integration) or entry_id /
+    device_id."""
+    entry = _entry_of(hass, msg)
+    if entry is None:
+        _not_found(connection, msg["id"])
+        return
+    coordinator = entry.runtime_data
+    autostop = coordinator.autostop
+    recipes = autostop.recipes
+    library = autostop.throttle.profiles.library
+    language = msg.get("language") or hass.config.language
+
+    def _named(values: dict[str, Any]) -> dict[str, Any]:
+        bean = autostop.bean_by_id(values.get("bean"))
+        profile = library.get(values.get("profile"))
+        return {
+            "bean": values.get("bean"),
+            "bean_name": bean["name"] if bean else None,
+            "profile": values.get("profile"),
+            "profile_label": profile.label if profile else None,
+            "profile_name": display_name(profile.label, language) if profile else None,
+            "ratio": values.get("ratio"),
+            "params": dict(values.get("params") or {}),
+            # 1.0.0b5: None: not set (a recipe without one, or the number).
+            "grind": values.get("grind"),
+            # 1.0.0b8: None: not set (a recipe without one, or the number).
+            "dose": values.get("dose"),
+        }
+
+    current = recipes.current()
+    connection.send_result(
+        msg["id"],
+        {
+            "entry_id": entry.entry_id,
+            "recipes": [
+                {"id": r["id"], "name": r["name"], **_named(r)} for r in recipes.recipes
+            ],
+            "active": recipes.active_id,
+            "modified_fields": recipes.modified_fields(),
+            "current": _named(
+                {
+                    **current,
+                    # None: the profile ends the shot by itself (1.0.0b3;
+                    # the recipe stores the ratio anyway, ignored for it).
+                    "ratio": None
+                    if current["ratio"] is None
+                    or autostop.profile_sets_target(current["profile"])
+                    else round(float(current["ratio"]), 2),
+                }
+            ),
+            "param_entities": _param_entities(er.async_get(hass), coordinator.address),
+            # 1.0.0b5: the grind setting's range and step (how to show it).
+            "grind_config": dict(
+                zip(("min", "max", "step"), grind_config(entry.options), strict=True)
+            ),
+            # 1.0.0b8: the dose's range and step.
+            "dose_config": dict(
+                zip(("min", "max", "step"), dose_config(entry.options), strict=True)
+            ),
+            # 1.0.0: own profiles' parameters for people, per profile id.
+            "param_info": {
+                p.id: param_info(p, language) for p in library.user if p.own_params
+            },
         },
     )

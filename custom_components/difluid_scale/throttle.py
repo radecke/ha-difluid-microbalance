@@ -66,6 +66,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 import logging
 import math
 import time
@@ -84,7 +85,16 @@ from .beans import BEAN_SHOT_TIME
 from .brew import BREWING, FirstDropDetector
 from .const import CONF_PUMP_POWER
 from .profile_control import ProfileControl
-from .profiles import PROFILE_STANDARD, PROFILE_TARGET_TIME
+from .profiles import (
+    ALLONGE_FLOW_DEFAULT,
+    ALLONGE_FLOW_MAX,
+    ALLONGE_FLOW_MIN,
+    PARAM_ALLONGE_FLOW,
+    PARAM_STANDARD_POWER,
+    PARAM_TARGET_TIME,
+    PROFILE_STANDARD,
+    PROFILE_TARGET_TIME,
+)
 from .stop_model import SWITCH_LATENCY_TIMEOUT, LearningJournal
 from .throttle_model import (
     EVENT_CORRECTED,
@@ -95,7 +105,6 @@ from .throttle_model import (
     MODE_OFF,
     MODE_THROTTLE,
     MODES,
-    POWER_FLOOR_DEFAULT,
     POWER_MAX,
     POWER_STEP_DEFAULT,
     TARGET_TIME_DEFAULT,
@@ -105,6 +114,7 @@ from .throttle_model import (
     fit_exponent,
     parse_throttle_journal,
     throttle_journal,
+    throttle_update,
 )
 
 if TYPE_CHECKING:
@@ -129,8 +139,6 @@ EXPONENT_RECENT = 10
 # the relay's ``off`` report, at most this long (the switch latency
 # measurement's timeout; a relay that never reports its state).
 HOLD_BACKSTOP = SWITCH_LATENCY_TIMEOUT  # s
-# Unload: wait at most this long for the pump to be set back.
-RESTORE_TIMEOUT = 2.0  # s
 # A pump entity that has not shown the commanded value this long after the
 # command is warned about once (the command keeps counting).
 CONFIRM_TIMEOUT = 2.0  # s
@@ -141,9 +149,22 @@ PUMP_CALL_TIMEOUT = 5.0  # s
 # retry (setup, back from unavailable): never a tight loop on an entity
 # that does not report or keeps showing a low value.
 RESTORE_RETRY_INTERVAL = 30.0  # s
+# A failed restore (the set_value call raised or timed out while the pump
+# showed a number) is tried again after this long, in every mode, until it
+# succeeds or the pump becomes unavailable (then its return to a number
+# retries, see ``_pump_changed``). The first RESTORE_FAILED_FAST retries
+# come this fast, later ones every RESTORE_RETRY_INTERVAL.
+RESTORE_FAILED_RETRY = 5.0  # s
+RESTORE_FAILED_FAST = 6
+# Unload: wait this long for the pump to be set back - at least as long as
+# one pump call may take (PUMP_CALL_TIMEOUT), plus a margin, so a slow but
+# successful restore is not given up while it is still running.
+RESTORE_TIMEOUT = PUMP_CALL_TIMEOUT + 1.0  # s
 
 TARGET_TIME_MIN, TARGET_TIME_MAX = 10.0, 90.0
-FLOOR_MIN, FLOOR_MAX = 10.0, 100.0
+# Pump minimum (1.0.0b2, decision 0056): physical % of the pump entity's
+# maximum, measured; 0 = not measured.
+PUMP_MIN_MIN, PUMP_MIN_MAX = 0.0, 90.0
 
 # Why the throttle was not active in a brew (``reason``).
 REASON_NO_TARGET = "no_target"
@@ -154,14 +175,33 @@ REASON_PUMP_UNAVAILABLE = "pump_unavailable"
 REASON_NO_PUMP = "no_pump"
 # The shot ran another pump profile than Zielzeit (0.7.0): no throttle.
 REASON_PROFILE = "profile"
+# Mode throttle, but the pump minimum is not measured (1.0.0b2): only
+# observed (a throttle without it could drive the pump below the point
+# where it delivers).
+REASON_NO_PUMP_MIN = "no_pump_minimum"
 
 SETTING_MODE = "mode"
 SETTING_LEARNING = "learning"
 SETTING_TARGET_TIME = "target_time"
+# The throttle floor up to 1.0.0b1 (an unmeasured default, 40 %): no
+# longer used; kept as stored so a downgrade finds its old value.
 SETTING_FLOOR = "floor"
+# Pump minimum (1.0.0b2): its presence marks a store written by 1.0.0b2+.
+# Absent (older store): reset ONCE to 0 = not measured (decision 0056), the
+# old floor is not taken over (another meaning, never measured).
+SETTING_PUMP_MIN = "pump_minimum"
 # 0.7.0b4: the power profile "Standard" runs at (%, global, not per bean).
 SETTING_STANDARD_POWER = "standard_power"
 STANDARD_POWER_DEFAULT = 100.0
+# Allongé's flow target (g/s, 0.9.0): a parameter of that profile (and of
+# its recipes); absent = the built-in definition's 4.5 g/s.
+SETTING_ALLONGE_FLOW = "allonge_flow"
+# Flow at 100 % (1.0.0): the scale flow the pump gives at full power with
+# nothing limiting it, measured by the user. Only for drawing: the profile
+# previews put a flow phase at flow / this on the power axis. None (the
+# number shows 0): not measured (flow phases are drawn over the full height).
+SETTING_FULL_FLOW = "full_flow"
+FULL_FLOW_MIN, FULL_FLOW_MAX = 0.0, 15.0
 
 type ThrottleEventListener = Callable[[str, dict[str, Any]], None]
 
@@ -174,8 +214,9 @@ def default_store() -> dict[str, Any]:
             SETTING_MODE: MODE_DEFAULT,
             SETTING_LEARNING: False,
             SETTING_TARGET_TIME: TARGET_TIME_DEFAULT,
-            SETTING_FLOOR: POWER_FLOOR_DEFAULT,
+            SETTING_PUMP_MIN: 0.0,
             SETTING_STANDARD_POWER: STANDARD_POWER_DEFAULT,
+            SETTING_ALLONGE_FLOW: ALLONGE_FLOW_DEFAULT,
         },
         "model": model.to_dict(),
         "journal": throttle_journal(model).to_dict(),
@@ -269,8 +310,19 @@ class ThrottleControl:
         self.mode = MODE_DEFAULT
         self.learning = False
         self.target_time = TARGET_TIME_DEFAULT
-        self.floor = POWER_FLOOR_DEFAULT
+        # The target shot time number was set while a recipe without a
+        # target shot time was chosen (1.0.0b9): this value applies (live)
+        # until a recipe (or none) is chosen again. Not stored.
+        self.target_time_live: float | None = None
+        self.pump_min = 0.0
+        # The old floor as stored (downgrade), and whether the pump minimum
+        # was reset at the last ``load`` (an older store: written once).
+        self._legacy_floor: float | None = None
+        self.pump_min_reset = False
+        self._no_pump_min_logged = False
         self.standard_power = STANDARD_POWER_DEFAULT
+        self.allonge_flow = ALLONGE_FLOW_DEFAULT
+        self.full_flow: float | None = None
         self.model = ThrottleModel()
         self.journal = throttle_journal()
         # The installation's power-law exponent (prediction).
@@ -316,6 +368,10 @@ class ThrottleControl:
         # entity shows its maximum AND that was the last value asked for).
         self._last_requested: dict[str, float] = {}
         self._retry_mono: dict[str, float] = {}
+        # Failed restores in a row per pump (timed retry backoff).
+        self._restore_failures: dict[str, int] = {}
+        # Pumps whose last set_value failed (warned once until it works).
+        self._set_failing: set[str] = set()
         self._retry_timers: dict[str, CALLBACK_TYPE] = {}
         # Scale settings (auto stop timing) for the profile repair issues.
         self._unsub_coordinator: CALLBACK_TYPE | None = None
@@ -367,18 +423,121 @@ class ThrottleControl:
         self._changed()
 
     @callback
-    def set_floor(self, value: float) -> None:
-        """Lowest pump power the throttle sets (%)."""
-        self.floor = min(FLOOR_MAX, max(FLOOR_MIN, _finite(value)))
+    def set_effective_target_time(self, value: float) -> None:
+        """The number "Target shot time" (1.0.0b9, decision 0057), like the
+        target ratio: with a recipe chosen a live value (the global one,
+        the recipe shows modified where it stores a target shot time; "Save"
+        takes it over, choosing a recipe discards it); else the active
+        bean's target shot time (runtime state, not the options); without
+        a bean the global one. The control maths is unchanged: a shot uses
+        ``effective_target_time`` as before."""
+        value = min(TARGET_TIME_MAX, max(TARGET_TIME_MIN, _finite(value)))
+        autostop = self.autostop
+        recipe = autostop.recipes.active
+        if recipe is not None:
+            if PARAM_TARGET_TIME in (recipe.get("params") or {}):
+                # The recipe's value applies through the global setting:
+                # changed there, the recipe shows modified; choosing it
+                # again sets it back, "Save" takes it.
+                self.set_target_time(value)
+            else:
+                self.target_time_live = value
+                self._changed()
+            return
+        bean = autostop.active_bean
+        if bean is not None:
+            autostop.set_bean_shot_time(bean, value)
+            self._changed()
+            return
+        self.set_target_time(value)
+
+    @callback
+    def set_pump_min(self, value: float) -> None:
+        """The pump minimum F (physical %, 1.0.0b2): profile powers are
+        scaled onto [F, 100], the throttle goes down to F; 0 = not
+        measured (profiles 1:1, the throttle only observes)."""
+        value = round(min(PUMP_MIN_MAX, max(PUMP_MIN_MIN, _finite(value))), 1)
+        changed = value != self.pump_min
+        self.pump_min = value
+        self._no_pump_min_logged = False
+        if changed:
+            # The learned pump model is in profile %: reinterpret its
+            # (physical) samples with the new pump minimum at once.
+            self.refit()
+            self.autostop.learned_changed()
         self._changed()
+
+    def physical_model(self) -> ThrottleModel:
+        """The journal replayed in physical % (pump minimum 0): stored as
+        ``model`` for a downgrade (versions before 1.0.0b2 read it as is)."""
+        if self.pump_min <= 0:
+            return self.model
+        journal = self.journal
+        update = journal.update
+        journal.update = partial(throttle_update, pump_min=0.0)
+        try:
+            return journal.replay()
+        finally:
+            journal.update = update
+
+    @callback
+    def refit(self) -> None:
+        """Fit the pump model from its journal with the current pump
+        minimum (1.0.0b2: samples are physical %, the model profile %).
+        The journal's base (samples folded in beyond its cap, or a model
+        learned before the journal existed) stays as it is."""
+        self.journal.update = partial(throttle_update, pump_min=self.pump_min)
+        self.model = self.journal.replay()
+
+    @property
+    def throttle_blocked(self) -> bool:
+        """Mode throttle, but the pump minimum is not measured: the
+        Target time throttle only observes (1.0.0b2)."""
+        return self.mode == MODE_THROTTLE and self.pump_min <= 0
 
     @callback
     def set_standard_power(self, value: float) -> None:
-        """Power of the profile Standard (%, 0.7.0b4); read at the relay
-        start, so a change takes effect with the next shot. Below the floor
-        it runs at the floor (like every profile power)."""
-        self.standard_power = min(POWER_MAX, max(FLOOR_MIN, _finite(value)))
+        """Power of the profile Standard (profile %, 0.7.0b4; scaled onto
+        the usable range like every profile power since 1.0.0b2); read at
+        the relay start, so a change takes effect with the next shot."""
+        self.standard_power = min(POWER_MAX, max(0.0, _finite(value)))
         self._changed()
+
+    @callback
+    def set_allonge_flow(self, value: float) -> None:
+        """Allongé's flow target (g/s, 0.9.0); read at the relay start."""
+        self.allonge_flow = round(
+            min(ALLONGE_FLOW_MAX, max(ALLONGE_FLOW_MIN, _finite(value))), 2
+        )
+        self._changed()
+
+    @callback
+    def set_full_flow(self, value: float) -> None:
+        """The pump's flow at 100 % (g/s, 1.0.0; drawing only); 0: not
+        measured."""
+        value = _finite(value)
+        self.full_flow = None if value <= 0 else round(min(FULL_FLOW_MAX, value), 2)
+        self._changed()
+
+    def param_values(self) -> dict[str, float]:
+        """The profile parameters' values now (the global settings, 0.9.0)."""
+        return {
+            PARAM_STANDARD_POWER: self.standard_power,
+            PARAM_TARGET_TIME: self.target_time,
+            PARAM_ALLONGE_FLOW: self.allonge_flow,
+        }
+
+    @callback
+    def set_param(self, key: str, value: float) -> None:
+        """Set one profile parameter (its global setting)."""
+        setter = {
+            PARAM_STANDARD_POWER: self.set_standard_power,
+            PARAM_TARGET_TIME: self.set_target_time,
+            PARAM_ALLONGE_FLOW: self.set_allonge_flow,
+        }.get(key)
+        if setter is None:
+            raise ValueError(key)
+        setter(value)
 
     @property
     def pump_controllable(self) -> bool:
@@ -391,7 +550,16 @@ class ThrottleControl:
         return state is not None and _number(state.state) is not None
 
     def effective_target_time(self) -> float:
-        """The active bean's target shot time, else the global one."""
+        """The active bean's target shot time, else the global one. With a
+        recipe chosen that stores a target shot time (0.9.0) the global
+        one: the recipe set it; likewise with any recipe after the number
+        was set by hand (1.0.0b9, ``target_time_live``)."""
+        recipes = getattr(self.autostop, "recipes", None)
+        recipe = recipes.active if recipes is not None else None
+        if recipe is not None and PARAM_TARGET_TIME in (recipe.get("params") or {}):
+            return self.target_time
+        if recipe is not None and self.target_time_live is not None:
+            return self.target_time_live
         bean = self.autostop.active_bean
         value = _number(bean.get(BEAN_SHOT_TIME)) if bean else None
         return value if value is not None and value > 0 else self.target_time
@@ -646,10 +814,24 @@ class ThrottleControl:
                 )
             else:
                 grid = pump_grid(state)
+        if apply and self.pump_min <= 0:
+            # 1.0.0b2: without a measured pump minimum the throttle could
+            # drive the pump below the point where it delivers: observe
+            # (a repair issue says why).
+            apply = False
+            brew.reason = REASON_NO_PUMP_MIN
+            # Once (the repair issue says it too), then at debug level.
+            log = _LOGGER.debug if self._no_pump_min_logged else _LOGGER.warning
+            self._no_pump_min_logged = True
+            log(
+                "%s: throttle mode, but the pump minimum is not measured: "
+                "the brew is only observed (set the number 'Pump minimum')",
+                self.coordinator.address,
+            )
         brew.grid = grid
         return ShotThrottle(
             target_time=brew.target_time or self.target_time,
-            floor=self.floor,
+            floor=self.pump_min,
             model=self.model,
             stop_model=self.autostop.model,
             grid=grid,
@@ -722,7 +904,7 @@ class ThrottleControl:
         brew.sample = dict(shot.sample)
         if not (self.learning and shot.apply and brew.touched):
             return
-        if self.model.update(**shot.sample):
+        if throttle_update(self.model, shot.sample, self.pump_min):
             self.journal.add(
                 LearningJournal.make(
                     dict(shot.sample), None, _iso(brew.start), dt_util.utcnow().isoformat()
@@ -820,6 +1002,35 @@ class ThrottleControl:
             # A failed restore does not use up the retry interval: the next
             # "back from unavailable" retries at once.
             self._retry_mono.pop(pump, None)
+            self._schedule_failed_restore(pump)
+
+    @callback
+    def _schedule_failed_restore(self, pump: str) -> None:
+        """A restore to the maximum failed: try again on a timer, in every
+        mode (the pump would otherwise stay low for the next shots, also in
+        mode ``off``). Ends when the restore succeeds (the pending flag
+        clears), the pump is unavailable (its return to a number retries)
+        or on unload (``_cancel_retry_timer``)."""
+        if self.coordinator.unloading or pump in self._retry_timers:
+            return
+        failures = self._restore_failures.get(pump, 0) + 1
+        self._restore_failures[pump] = failures
+        delay = (
+            RESTORE_FAILED_RETRY
+            if failures <= RESTORE_FAILED_FAST
+            else RESTORE_RETRY_INTERVAL
+        )
+
+        @callback
+        def _again(_now: Any) -> None:
+            self._retry_timers.pop(pump, None)
+            if self.coordinator.unloading or pump not in self.restore_pending:
+                return
+            # Not rate limited by the interval: this timer is the limit.
+            self._retry_mono.pop(pump, None)
+            self._retry_restore(pump)
+
+        self._retry_timers[pump] = async_call_later(self.hass, delay, _again)
 
     async def _async_set_pump(self, pump: str, value: float) -> bool:
         """Set the pump power; never raises (logged)."""
@@ -832,10 +1043,22 @@ class ThrottleControl:
                     blocking=True,
                 )
         except Exception as err:  # noqa: BLE001 - the shot must never fail on it
-            _LOGGER.warning(
-                "Pump throttle could not set %s to %s: %s", pump, value, err
-            )
+            if pump in self._set_failing:
+                # Failing on: once at warning level, then debug (a pump
+                # restore retried every 30 s must not flood the log).
+                _LOGGER.debug(
+                    "Pump throttle could not set %s to %s (still failing): %s",
+                    pump, value, err,
+                )
+            else:
+                self._set_failing.add(pump)
+                _LOGGER.warning(
+                    "Pump throttle could not set %s to %s: %s", pump, value, err
+                )
             return False
+        if pump in self._set_failing:
+            self._set_failing.discard(pump)
+            _LOGGER.info("Pump throttle: %s accepts commands again", pump)
         return True
 
     def _restore_needed(self, pump: str | None, touched: bool) -> float | None:
@@ -931,6 +1154,7 @@ class ThrottleControl:
 
     @callback
     def _clear_pending(self, pump: str) -> None:
+        self._restore_failures.pop(pump, None)
         if pump in self.restore_pending:
             self.restore_pending.discard(pump)
             self._retry_mono.pop(pump, None)
@@ -1160,9 +1384,17 @@ class ThrottleControl:
 
     async def async_shutdown(self) -> None:
         """Unload: end a running shot, set the pump back (bounded wait)."""
-        # Nothing of this instance waits for the relay any more: restores
-        # held back since a cut go out now.
-        self.release_restore("unloaded")
+        if self.autostop.cut_handed_over:
+            # A failed cut is still being retried (handed to the next
+            # instance): the machine may still run, so the pump is not set
+            # back to full power here. The restores stay held and the pump
+            # stays ``restore_pending`` (stored); the next instance sets it
+            # back once the cut is confirmed or given up.
+            self._cancel_hold_backstop()
+        else:
+            # Nothing of this instance waits for the relay any more:
+            # restores held back since a cut go out now.
+            self.release_restore("unloaded")
         self.async_stop_watching()
         self._cancel_retry_timer()
         if self._unsub_coordinator is not None:
@@ -1437,7 +1669,7 @@ class ThrottleControl:
             if exponent:
                 self._changed()
             return False  # True only for a learning sample of the power model
-        self.model = self.journal.replay()
+        self.refit()
         self._changed()
         return True
 
@@ -1447,7 +1679,7 @@ class ThrottleControl:
         exponent (back to its start value)."""
         had = len(self.journal) > 0
         self.model = ThrottleModel()
-        self.journal = throttle_journal()
+        self.journal = throttle_journal(pump_min=self.pump_min)
         self.exponent = ExponentModel()
         self.exponent_throttled = ExponentModel()
         self.exponent_recent = []
@@ -1469,24 +1701,46 @@ class ThrottleControl:
             value = _number(settings.get(SETTING_TARGET_TIME))
             if value is not None:
                 self.target_time = min(TARGET_TIME_MAX, max(TARGET_TIME_MIN, value))
-            value = _number(settings.get(SETTING_FLOOR))
-            if value is not None:
-                self.floor = min(FLOOR_MAX, max(FLOOR_MIN, value))
+            self._legacy_floor = _number(settings.get(SETTING_FLOOR))
+            value = _number(settings.get(SETTING_PUMP_MIN))
+            if SETTING_PUMP_MIN in settings:
+                self.pump_min = (
+                    0.0 if value is None
+                    else round(min(PUMP_MIN_MAX, max(PUMP_MIN_MIN, value)), 1)
+                )
+                self.pump_min_reset = False
+            else:
+                # Before 1.0.0b2: not measured (once; written at once).
+                self.pump_min = 0.0
+                self.pump_min_reset = True
             value = _number(settings.get(SETTING_STANDARD_POWER))
             # Absent before 0.7.0b4: full power, as before.
             self.standard_power = (
                 STANDARD_POWER_DEFAULT
                 if value is None
-                else min(POWER_MAX, max(FLOOR_MIN, value))
+                else min(POWER_MAX, max(0.0, value))
+            )
+            value = _number(settings.get(SETTING_ALLONGE_FLOW))
+            self.allonge_flow = (
+                ALLONGE_FLOW_DEFAULT
+                if value is None
+                else round(min(ALLONGE_FLOW_MAX, max(ALLONGE_FLOW_MIN, value)), 2)
+            )
+            value = _number(settings.get(SETTING_FULL_FLOW))
+            self.full_flow = (
+                None if value is None or value <= 0
+                else round(min(FULL_FLOW_MAX, value), 2)
             )
         model = ThrottleModel.parse(data.get("model"))
-        journal = parse_throttle_journal(data.get("journal"))
+        journal = parse_throttle_journal(data.get("journal"), self.pump_min)
         if journal is None:
             self.model = model if model is not None else ThrottleModel()
-            self.journal = throttle_journal(self.model)
+            self.journal = throttle_journal(self.model, pump_min=self.pump_min)
         else:
-            self.model = model if model is not None else journal.replay()
+            # 1.0.0b2: always refitted from the (physical) samples with the
+            # current pump minimum.
             self.journal = journal
+            self.refit()
         last = data.get("last")
         self.last = last if isinstance(last, dict) else None
         self.last_relay_off = _number(data.get("last_relay_off"))
@@ -1517,10 +1771,18 @@ class ThrottleControl:
                 SETTING_MODE: self.mode,
                 SETTING_LEARNING: self.learning,
                 SETTING_TARGET_TIME: self.target_time,
-                SETTING_FLOOR: self.floor,
+                SETTING_PUMP_MIN: self.pump_min,
+                **(
+                    {SETTING_FLOOR: self._legacy_floor}
+                    if self._legacy_floor is not None else {}
+                ),
                 SETTING_STANDARD_POWER: self.standard_power,
+                SETTING_ALLONGE_FLOW: self.allonge_flow,
+                SETTING_FULL_FLOW: self.full_flow,
             },
-            "model": self.model.to_dict(),
+            # The model replayed in PHYSICAL % (F = 0), what older versions
+            # read; this version refits from the journal on load.
+            "model": self.physical_model().to_dict(),
             "journal": self.journal.to_dict(),
             "last": self.last,
             "last_relay_off": self.last_relay_off,
@@ -1563,7 +1825,7 @@ class ThrottleControl:
         profile a bean selection sets."""
         profile = self.profiles.library.select(label)
         if chosen:
-            self.autostop.profile_chosen(profile.label)
+            self.autostop.profile_chosen(profile.id)
         self._changed()
 
     @callback

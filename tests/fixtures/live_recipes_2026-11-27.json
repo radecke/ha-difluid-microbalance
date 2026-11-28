@@ -1,0 +1,92 @@
+{
+  "_source": "Live HA host 2026-11-27, read-only: config entry options, difluid_scale.beans store, stop store settings/throttle settings/profiles of DiFluid 0.8.0b3. Bean ids replaced, stop switch entity renamed, no device address.",
+  "options": {
+    "beans": [
+      {
+        "id": "01KBEAN0000000000000000001",
+        "name": "Pacandé El Pital",
+        "note": null,
+        "ratio": 2.7
+      },
+      {
+        "id": "01KBEAN0000000000000000002",
+        "name": "Pacandé Caicedonia",
+        "note": null,
+        "ratio": 2.8
+      },
+      {
+        "id": "01KBEAN0000000000000000003",
+        "name": "19grams Tres Potros",
+        "note": null,
+        "ratio": 2.8
+      }
+    ],
+    "dose_lookback_minutes": 30.0,
+    "dose_max": 25.0,
+    "dose_min": 12.0,
+    "min_duration": 5.0,
+    "min_yield": 5.0,
+    "stability_seconds": 3.0,
+    "stability_tolerance": 0.3,
+    "stop_switch": "switch.coffee_machine_relay",
+    "tail_seconds": 3.0
+  },
+  "beans_store": {
+    "version": 1,
+    "minor_version": 1,
+    "data": {
+      "beans": {
+        "01KBEAN0000000000000000001": {
+          "ratios": {
+            "allonge": 2.7,
+            "blooming": 2.7,
+            "lever": 2.7,
+            "soft_preinfusion": 2.7,
+            "standard": 2.7
+          },
+          "profile": "standard",
+          "base": 2.7
+        },
+        "01KBEAN0000000000000000002": {
+          "ratios": {
+            "blooming": 2.8,
+            "soft_preinfusion": 2.8,
+            "standard": 2.8,
+            "target_time": 2.8,
+            "allonge": 2.8,
+            "lever": 2.8
+          },
+          "profile": "target_time",
+          "base": 2.8
+        },
+        "01KBEAN0000000000000000003": {
+          "ratios": {
+            "blooming": 2.7,
+            "lever": 2.7,
+            "soft_preinfusion": 2.8,
+            "standard": 2.8,
+            "target_time": 2.7
+          },
+          "profile": "target_time",
+          "base": 2.8
+        }
+      }
+    }
+  },
+  "stop_settings": {
+    "target_ratio": 2.8,
+    "target_yield": 40.0,
+    "bean_id": "01KBEAN0000000000000000002"
+  },
+  "throttle_settings": {
+    "mode": "observe",
+    "learning": false,
+    "target_time": 30.0,
+    "floor": 40.0,
+    "standard_power": 100.0
+  },
+  "throttle_profiles": {
+    "active": "target_time",
+    "user": []
+  }
+}

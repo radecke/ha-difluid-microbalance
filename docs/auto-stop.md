@@ -1,8 +1,11 @@
-# Auto-stop at a target ratio or yield
+# Auto-stop at a target ratio or weight
 
 Reference for [DiFluid Microbalance for Home Assistant](../README.md#auto-stop). The README has setup and the overview; this page has the model, the learning rules, every entity attribute and every event.
 
 - [Entities](#entities)
+- [Target from the pump profile](#target-from-the-pump-profile)
+  - [Own profiles without a target: stop by hand](#own-profiles-without-a-target-stop-by-hand)
+- [No target](#no-target)
 - [Event entity "Auto-stop"](#event-entity-auto-stop)
 - [The cut](#the-cut)
 - [Learning](#learning)
@@ -17,17 +20,53 @@ Reference for [DiFluid Microbalance for Home Assistant](../README.md#auto-stop).
 
 | Entity | Description |
 |---|---|
-| Target ratio | Number, 0–5 (0 = off). With a dose detected for the running brew the target is ratio × dose; without one the target yield applies. With a [bean](../README.md#bean-profiles) active, a new ratio is written to its profile. |
-| Target yield | Number, 0–100 g (0 = off). The target when no ratio is set, and the fallback for brews without a detected dose. |
+| Target ratio | Number, 0–5 (0 = off; a profile whose last phase ends the shot still has its own target, see [below](#target-from-the-pump-profile); 1.0.0b4: an own profile without such an exit is [stopped by hand](#own-profiles-without-a-target-stop-by-hand) and has none). With a dose detected for the running brew the target is ratio × dose; without one the dose set in the number *Dose* (taken at the brew's start, only when *Prepare brew* is on then), and without that there is [no target](#no-target). With a [bean](../README.md#bean-profiles) active and no recipe chosen, a new ratio is written to the bean for the active pump profile; with a recipe chosen it is a live value that marks the recipe as modified. |
 | Learned stop latency | Learned `tau` in seconds (diagnostic); includes the nominal stop switch latency. Its entity ID is `…_stop_latency` (the entity was called "Stop latency" before 0.5.1). |
 | Last switch latency | Last auto-stop: seconds from the `turn_off` call until the stop switch reported `off` (unknown: no report within 5 s, switch `off` or unavailable at the cut, or the call failed). Attributes: `nominal_switch_latency` (median of the last 15 measurements, 0.07 s until 3 are known), `measurements` (diagnostic) |
 | Stop drip | Learned `c` in grams (diagnostic) |
 | Stop learning samples | Number of shots the model has learned from (diagnostic). Attributes: `journal_samples` (of those, the ones in the learning journal, which deleting their brew takes out again) and `journal_base_samples` (older ones; both add up to the state) |
-| Stop deviation | Settled yield − target of the last auto-stopped shot. Attributes: `target`, `target_source` (`ratio` or `yield`), `dose`, `bean`, `cut_weight`, `cut_flow`, `predicted_overshoot`, `lead`, `final_yield`, `overshoot`, `accepted`, `reason` (`outlier`, `not_settled`, `cup_lifted`, `brew_discarded`, `brew_truncated`, `switch_latency_unknown`, `delayed_data`), `delayed_data` (true: the stop fell on held-back data), `switch_latency`, `nominal_switch_latency`, `adjusted_overshoot` (the learned value: overshoot − flow × (switch latency − nominal)), and for the pump throttle `throttled`, `throttled_deviation_mean`, `throttled_deviation_count` (mean deviation of the throttled brews) |
+| Stop deviation | Settled yield − target of the last auto-stopped shot. Attributes: `target`, `target_source` (`ratio` or `profile`; `yield` on cuts before the target yield was removed), `dose`, `dose_source`, `bean`, `cut_weight`, `cut_flow`, `predicted_overshoot`, `lead`, `final_yield`, `overshoot`, `accepted`, `reason` (`outlier`, `not_settled`, `cup_lifted`, `brew_discarded`, `brew_truncated`, `switch_latency_unknown`, `delayed_data`), `delayed_data` (true: the stop fell on held-back data), `switch_latency`, `nominal_switch_latency`, `adjusted_overshoot` (the learned value: overshoot − flow × (switch latency − nominal)), and for the pump throttle `throttled`, `throttled_deviation_mean`, `throttled_deviation_count` (mean deviation of the throttled brews) |
 | Auto-stop | Event entity, see below |
 | Reset stop learning | Button: back to the starting values (also empties the learning journal) |
 
-Both targets are kept by the integration (with the learned model), so the auto-stop keeps its target when a target entity is disabled.
+The target ratio is kept by the integration (with the learned model), so the auto-stop keeps its target when the entity is disabled. There is no fixed target yield: a target in grams is a *weight ≥* exit in the last phase of the pump profile (next section).
+
+## Target from the pump profile
+
+If the **last phase** of the active pump profile has an exit *weight ≥* or *ratio ≥* (set in the [profile editor](../README.md#profile-editor) or in the profile JSON), that exit is the shot's target instead of the target ratio (`target_source: profile`):
+
+- The auto-stop stops the shot there the same way as always: predictively, with the learned overshoot, not when the weight is reached.
+- A ratio exit is the dose × ratio (the weighed dose, else the set *Dose* of a prepared brew). **Without either** it cannot give a weight: then there is [no target](#no-target), as for any brew without a dose.
+- With both a weight and a ratio exit, the one reached first (the smaller weight for the brew's dose) is the target.
+- A recipe's value for the exit (when it is *adjustable in recipe*) is the target while that recipe is chosen.
+- For such a profile the target ratio does not apply: the profile tile shows the profile's target instead of the Brew Ratio (with a stop switch), and the bean memory keeps no ratio for it. A recipe for it still stores the current target ratio, but ignores it while the profile ends the shot (not applied, never "modified", not listed in the dialog). If an own profile later loses that exit it is [stopped by hand](#own-profiles-without-a-target-stop-by-hand) and the stored ratio stays ignored.
+- *≤* exits and flow exits end only the phase. Exits of earlier phases end only their phase.
+- Up to the stop the pump keeps the last phase's power (the exit does not end the phase). Without a stop switch there is no auto-stop: then the exit ends the phase and the pump goes back to 100 %, as up to 1.0.0b2.
+
+- This holds in every [pump control mode](pump-control.md#modes) (`off`, `observe`, `throttle`): the profile is the target's source, whether or not it shapes the pump. With a stop switch the auto-stop cannot be turned off for such a profile by setting the target ratio to 0; choose another profile (or remove the stop switch) for that.
+
+The profile of the running shot counts: a profile chosen during a brew applies to the next one, and the stored brew keeps the target of the profile it ran with. None of the built-in profiles has such an exit.
+
+### Own profiles without a target: stop by hand
+
+1.0.0b4: an **own** profile (imported, made in the editor with **New**, or a copy) whose last phase has **no** *weight ≥* or *ratio ≥* exit is stopped **by hand**:
+
+- The auto-stop has no target for its shots: the target ratio does not apply, also without a dose. This is on purpose, so it is not reported as [no target](#no-target). There is no cut and therefore nothing is learned from such a shot; stored brews have no `target`. The *Pump profile* select's attribute `auto_stop_target` is `false` while it is active, and the [diagnostics](#notes) show the auto-stop as not enabled.
+- The target ratio does not apply to it: the bean memory keeps no ratio for it, a recipe for it stores the current target ratio as a number (so older versions can read it) but ignores it.
+- The profile tile shows a read-only row **Manual** instead of the Brew Ratio row; the previews draw no *Target weight*.
+- The pump does what the profile says. When the last phase ends by its maximum duration the pump goes back to **100 %**, as for every profile, and keeps running until you stop the machine. The integration adds no time limit of its own.
+- **Built-in profiles** are not affected: they stop at the target ratio as before. **Duplicate** (and the export of a built-in) gives the copy a *ratio ≥ <the original's ratio>* exit in its last phase (adjustable in recipe): the ratio the built-in would stop at if you chose it now: for the active profile the ratio in use (also after changing it by hand while a recipe is chosen); otherwise the chosen recipe's ratio if that recipe uses this built-in, else the active bean's remembered ratio for it, else the bean's ratio, else (no bean) the Brew Ratio; at 0 no exit — that copy is stopped by hand. The value is fixed in the copy at that moment: it stops at that ratio (or a recipe's value for the exit), not at a ratio the built-in gets later from another bean or recipe — it stops as the original would have at the time of copying; delete that exit in the editor to stop the copy by hand. Duplicating an own profile copies it unchanged.
+- A GaggiMate profile with a `ratio` target at the **top level** of its JSON (up to 1.0.0b3 only the starting value of a bean's ratio for it) gets that ratio as a *ratio ≥* exit of its last phase, adjustable in recipe, when it is imported (and, once, when a profile stored by an older version is loaded); if the last phase already has a *weight ≥* or *ratio ≥* exit, that exit wins and the top-level value is dropped. The value must be 0.5–5 (as the bean ratio); otherwise the import fails, and a stored profile keeps the entry, logs a warning and is stopped by hand. See [Profile format](pump-control.md#profile-format).
+
+## No target
+
+With a stop switch set, a brew for which no target can be found is **not stopped** by the auto-stop: the target ratio needs a dose (weighed, or the set *Dose* of a brew that starts with *Prepare brew* on) and is not 0, or the profile's last phase has a *weight ≥* exit. Without either:
+
+- the event `no_target` fires once for that brew (attributes `profile`, `ratio`, `dose`, `dose_source`, `prepared`, `bean`);
+- the card shows "no target" under the weight (live and ready view) and under the yield of the saved brew;
+- the saved brew has `target: null`, `target_source: none`.
+
+Flushes and rinses usually have no dose, so they fire `no_target` too while a stop switch is set; `prepared` (whether *Prepare brew* was on at the brew's start) tells them apart. An own profile stopped by hand is not reported. Without a stop switch nothing is reported (the auto-stop is off).
 
 ## Event entity "Auto-stop"
 
@@ -37,11 +76,13 @@ One event per step of an auto-stop. Event types:
 |---|---|
 | `cut` | The switch was turned off. `attempt` 1 = the cut itself, > 1 = a retry that succeeded. Fires when the call returns, usually before the switch reports, so it carries no `switch_latency`. |
 | `switch_failed` | The `turn_off` call failed, or the switch is missing or unavailable. The cut is then retried (see [Failed cuts and retries](#failed-cuts-and-retries)); failed retries only log. |
-| `cut_failed` | Given up after 2 minutes; `attempt` = attempts made. The machine may still run. |
+| `cut_failed` | Given up after 2 minutes; `attempt` = attempts made. The machine may still run. `reason: handover_expired`: Home Assistant was down for more than 10 minutes during the retries, so they were not taken up again. |
+| `no_target` | Once per brew: a stop switch is set, but the brew has [no target](#no-target). The machine is not stopped. |
+| `cut_skipped` | Once per brew: the weight is more than 5 g above the target without having been below it in this brew (a cup that was not tared). The machine is not stopped. Attribute `weight`: the weight then. |
 | `learned` | Conclusion: the shot was learned. |
 | `outlier`, `not_settled`, `cup_lifted`, `brew_discarded`, `brew_truncated`, `switch_latency_unknown`, `delayed_data` | Conclusion: the shot was not learned, and why (see [Learning](#learning)). `switch_latency_unknown`: the switch did not report `off` within 5 s, was not `on`, or the call failed. |
 
-Attributes: `target`, `target_source`, `dose`, `cut_weight`, `cut_flow`, `predicted_overshoot`, `final_yield` and `deviation` (once known), `bean`; on the conclusion events also `switch_latency`; on `cut`, `switch_failed` and `cut_failed` also `attempt`.
+Attributes: `target`, `target_source`, `dose`, `dose_source` (`auto` = weighed, `set` = the number *Dose*, or null), `cut_weight`, `cut_flow`, `predicted_overshoot`, `final_yield` and `deviation` (once known), `bean`; on the conclusion events also `switch_latency`; on `cut`, `switch_failed` and `cut_failed` also `attempt`. `no_target` and `cut_skipped` carry `target`, `target_source`, `dose`, `dose_source`, `bean` and their own attributes listed above.
 
 Event entities restore their last state after a restart. An automation with a state trigger on this entity must therefore ignore the change from `unavailable`/`unknown` (`not_from`), or it fires again after every restart — see the [example in the README](../README.md#notify-on-a-failed-cut).
 
@@ -59,7 +100,7 @@ After the switch goes off the weight still rises: the command needs time (scale 
 
 and then turns the switch off (once per brew; the sample handler does not wait for it). `dt/2` anticipates the sampling: the scale sends a weight only every ~0.3 s, so cutting at the first sample past the threshold would land up to one sample interval of flow late (0–1 g). `dt` is the median of the last 15 sample intervals of the running brew (0.3 s until 3 are known, limited to 0.1–1 s); this term is fixed, not learned.
 
-A weight more than 5 g above the target, or one that is already past the threshold when the brew starts, never triggers a cut (a cup that was not tared). Exception: [late cuts after a gap in the scale data](#late-cuts-after-a-gap-in-the-scale-data).
+A weight more than 5 g above the target, or one that is already past the threshold when the brew starts, never triggers a cut (a cup that was not tared); the first case fires `cut_skipped` once. Exception: [late cuts after a gap in the scale data](#late-cuts-after-a-gap-in-the-scale-data).
 
 **After the cut** the scale's timer keeps running: while its timer is paused the scale sends no weight, so the drips would be missed. The timer is stopped once the weight is calm (changes by at most 0.2 g within 2 s) and then `tail_seconds` more have passed (default 3 s, for late drops), at the latest 20 s after the cut (a backstop), or at once if the cup is lifted. The weight at that moment is the saved yield, so it includes the drips. In the live view and in the saved brew the brew time ends at the cut (pump off) while the weighing goes on; the scale's own display keeps counting until its timer is stopped. The brew is saved right at that timer stop (no extra capture tail: the drips are already in).
 
@@ -100,12 +141,14 @@ Each brew stores its `switch_latency` (or `switch_latency_unknown: true`), see [
 
 ## Failed cuts and retries
 
-If the `turn_off` call fails, or the switch is missing or unavailable, `switch_failed` fires and the cut is retried for **2 minutes**: every second for the first 10 attempts, then every 5 s, and at once whenever the switch shows `on` again (e.g. a Zigbee or ESPHome relay reconnecting).
+If the `turn_off` call fails (any error, or no answer within 5 s), or the switch is missing or unavailable, `switch_failed` fires and the cut is retried for **2 minutes**: every second for the first 10 attempts, then every 5 s, and at once whenever the switch shows `on` again (e.g. a Zigbee or ESPHome relay reconnecting).
 
 - A retry that succeeds fires `cut` with `attempt` > 1; failed retries only log.
 - A switch reporting `off` ends the retries.
 - While the cut has not succeeded, the pump power is not set back to full power.
 - After 2 minutes the auto-stop gives up and fires `cut_failed`. With a *Pump power* entity in `throttle` mode the pump then goes back to **full power**, as at the end of every shot.
+- A reload of the integration or a Home Assistant restart during the retries (or while the first attempt is still waiting for an answer) does not end them: they continue after the setup within the same 2 minutes (counted from the first failure), or the auto-stop gives up at once if those have passed. The pump stays where it is until then. If Home Assistant was down for more than 10 minutes, the cut is not retried any more and is reported as given up: `cut_failed` with `reason: handover_expired`, the repair issue says the auto-stop gave up, and the pump is set back as after any shot. If the switch reports `off` at the start (or another switch is configured), nothing is reported and the issue goes.
+- A switch reporting `off` between two attempts ends the retries and the pump goes back to full power at once.
 - A repair issue appears already with the **first** failed attempt ("still trying"), changes its text when the auto-stop gives up, and goes when the switch reports `off` or an auto-stop succeeds.
 
 ## Late cuts after a gap in the scale data
@@ -133,5 +176,5 @@ A shot stopped at the machine below the target therefore never carries over to t
 
 - The learned model is stored per scale and removed with the integration.
 - Because the timer keeps running until the weight is calm plus `tail_seconds`, the saved brew's yield includes the drips; the brew time ends at the cut.
-- "Prepare brew" is not needed for the auto-stop.
+- "Prepare brew" is not needed for the auto-stop with a weighed dose or a *weight ≥* exit; the set *Dose* counts only for brews that start on the scale with it on.
 - A reload, restart or Bluetooth drop between a cut and the timer stop: the timer keeps running until it is stopped by hand, and the saved brew time is the full timer time (the cut time is only kept in memory).

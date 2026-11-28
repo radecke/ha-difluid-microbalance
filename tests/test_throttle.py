@@ -108,6 +108,62 @@ def test_journal_replay_and_remove() -> None:
     assert tm.parse_throttle_journal({"base": sm.StopModel().to_dict()}) is None
 
 
+def test_samples_physical_refit_with_current_pump_minimum() -> None:
+    """L1 (1.0.0b2): samples are stored in physical %, the model is fitted
+    in profile % with the CURRENT pump minimum. Learned at F = 0 on a pump
+    with a 40 % dead zone (gamma 1.0 above it), the fit reads ~1.8; with F
+    = 40 entered, the same journal refits to ~1 without relearning, and the
+    shots then end within the production bounds. Re-measuring 35 -> 40 is
+    consistent; taking a sample out replays with the current F."""
+    import functools
+
+    model = tm.ThrottleModel()
+    journal = tm.throttle_journal(pump_min=0.0)
+    for seed in range(1, 41):
+        shot = Shot(seed=seed, puck_p=1.45, first_drop=4.0, dead_zone=40.0, floor=10.0,
+                    pump_min=0.0, gamma_true=1.0, timer_offset=0.3 + seed * 0.05)
+        res = run(shot, model=model)
+        if res.sample is not None and tm.throttle_update(model, res.sample, 0.0):
+            assert res.sample["pump_min"] == 0.0 and res.sample["d_from"] == 100.0
+            journal.add(sm.LearningJournal.make(dict(res.sample), f"b{seed}", f"s{seed}", "t"))
+    assert len(journal) >= 10
+    assert model.gamma > 1.5  # physical: the dead zone reads as a steep pump
+
+    def refit(f: float) -> tm.ThrottleModel:
+        journal.update = functools.partial(tm.throttle_update, pump_min=f)
+        return journal.replay()
+
+    at40 = refit(40.0)
+    assert abs(at40.gamma - 1.0) < 0.15, at40.gamma
+    assert at40.count == len(journal)
+    at35 = refit(35.0)
+    assert at40.gamma < at35.gamma < model.gamma
+    assert refit(40.0).to_dict() == at40.to_dict()  # back to 40: the same
+    # Stored and parsed again: still physical, the same refit.
+    again = tm.parse_throttle_journal(journal.to_dict(), 40.0)
+    assert again.replay().to_dict() == at40.to_dict()
+    assert all("pump_min" in e for e in again.entries)
+    # Corrections without relearning, production configuration F = 40.
+    # Measured: 2.22 s early (one shot, marked unreachable: late trigger)
+    # to 0.29 s late. Bound -2.5 .. +1.0 s, every early end marked.
+    for dev, res in _ends(**FAST, dead_zone=40.0, floor=40.0, pump_min=40.0,
+                          learn=False, model=at40):
+        assert -2.5 <= dev <= 1.0, dev
+        assert res.unreachable == (dev < -1.0), dev
+    # A sample whose step reaches the current F does not count.
+    low = {"d_from": 100.0, "d_to": 40.0, "ratio": 0.5}
+    assert not tm.throttle_update(tm.ThrottleModel(), low, 40.0)
+    assert tm.sample_profile(100.0, 40.0, 40.0) is None
+    # Taking a sample out replays with the current F.
+    first = journal.entries[0]
+    journal.remove(first["brew_id"], None)
+    expected = tm.ThrottleModel()
+    for e in journal.entries:
+        tm.throttle_update(expected, e, 40.0)
+    journal.update = functools.partial(tm.throttle_update, pump_min=40.0)
+    assert journal.replay().to_dict() == expected.to_dict()
+
+
 # ------------------------------------------------------------ prediction
 
 
@@ -156,7 +212,8 @@ def test_trigger_rules() -> None:
     """No check before first drop + 3 s; a fast shot whose remaining time is
     below MIN_REMAINING is only marked too late."""
     th = tm.ShotThrottle(
-        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel()
+        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel(),
+        pump_min=0.0,
     )
     kw = {"target": 40.0, "lead": 0.15, "power": 100.0}
     # Drop at 2 s; at 4.9 s already 30 g (very fast) -> not checked yet.
@@ -169,7 +226,8 @@ def test_trigger_rules() -> None:
     assert not th.triggered and th.too_late
     # Without a first drop: nothing at all.
     th2 = tm.ShotThrottle(
-        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel()
+        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel(),
+        pump_min=0.0,
     )
     for i in range(100):
         assert th2.feed(i * 0.25, i * 0.3, 2.0, i * 0.25 + 0.5, drop=None, **kw) is None
@@ -182,12 +240,14 @@ FAST = {"puck_p": 1.45, "first_drop": 4.0}  # ends at ~20.6 s unthrottled
 REAL_DEAD = {"pump_dead_time": 1.5, "pump_lag": 1.0, "scale_delay": 1.0}
 
 
-def _ends(seeds_sets=(SEEDS, SEEDS_B), model_count=None, **kw):
-    """(end - target time, result) over both seed sets."""
+def _ends(seeds_sets=(SEEDS, SEEDS_B), model_count=None, model=None, **kw):
+    """(end - target time, result) over both seed sets; ``model``: a pump
+    model to start every shot from (a copy each)."""
     out = []
+    base = model
     for seeds in seeds_sets:
         for shot in _variants(seeds, **kw):
-            model = None
+            model = base.copy() if base is not None else None
             if model_count is not None:
                 model = tm.ThrottleModel()
                 model.count = model_count
@@ -205,8 +265,19 @@ def test_fast_shot_ends_at_target_time() -> None:
     0.3-2.6 s after the relay; two seed sets of 20. Measured: 1.52 s early
     to 0.68 s late - NOT the +-1 s of the spec on the early side (the
     early ends are marked unreachable: floor or rate limit). Bound
-    -1.85 .. +1.0 s (0.3 s margin). The dead zone 35 % case is always
-    reachable."""
+    -1.85 .. +1.0 s (0.3 s margin). The dead zone 35 % case (with the
+    simulation's floor 40 % ABOVE the dead zone and no pump minimum
+    entered: not how the integration runs) is always reachable.
+
+    Production configuration (1.0.0b2, N3): the pump's dead zone = the
+    entered pump minimum = the floor = F, so the pump model works in
+    profile % (the per-step limits stay physical). Measured
+    over both seed sets (40 shots each, final pass): F 35 %: 1.07 s early
+    to 0.05 s late (gamma 1.0; 2 unreachable), 0.87 s early to 0.37 s late
+    (gamma 1.4); F 40 %: 1.82 s early to 0.33 s late (gamma 1.0; 2
+    unreachable), 1.03 s early to 0.37 s late (gamma 1.4; 1). Same bound
+    -1.85 .. +1.0 s; powers never below F. In this configuration a shot is
+    not always reachable."""
     for extra in ({}, {"gamma_true": 1.4}, {"dead_zone": 20.0}, {"dead_zone": 35.0}):
         for shot in _variants(**FAST, **extra):
             natural = natural_end(shot)
@@ -219,6 +290,56 @@ def test_fast_shot_ends_at_target_time() -> None:
             assert res.unreachable == (dev < -1.0)
             if extra.get("dead_zone") == 35.0:
                 assert not res.unreachable
+    for f in (35.0, 40.0):
+        for gamma in (1.0, 1.4):
+            prod = {"dead_zone": f, "floor": f, "pump_min": f, "gamma_true": gamma}
+            for dev, res in _ends(**FAST, **prod):
+                assert -1.85 <= dev <= 1.0, (prod, dev)
+                assert res.powers and all(f <= p <= 100.0 for p in res.powers), res.powers
+                assert res.unreachable == (dev < -1.0), (prod, dev)
+
+
+def test_raises_off_the_pump_minimum() -> None:
+    """Final pass (revert of the profile-% step limits): at or just above F
+    a correction that wants more flow raises the pump (x1.2 of a profile
+    0 % would be 0: the pump stuck at F)."""
+    for base in (40.0, 42.0, 44.0):
+        th = tm.ShotThrottle(
+            target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel(),
+        )
+        assert th.pump_min == 40.0
+        th._power_now = base  # noqa: SLF001
+        new = th._command(10.0, 1.0, 2.0, current=1.0)  # noqa: SLF001 - 2x the flow
+        assert new is not None and new > base, (base, new)
+        assert new <= base * tm.RAISE_MAX + 2.0  # the physical per-step limit (grid 2 %)
+
+
+def test_very_fast_shots_production_learning_off() -> None:
+    """Shots 14.9-15.2 s naturally (15 s too fast), production configuration
+    (dead zone = pump minimum = floor = F 35 / 40 %), pump exponents 1.0 and
+    1.4, learning off (first step capped at half the power), both seed sets.
+    Measured (final pass, physical step limits): 1.33 s early to 0.58 s
+    late, at most 1 of 37 unreachable; with the step limits in profile %
+    (round 3) up to 3.6 s early. Bound -1.85 .. +1.0 s. Three shots per
+    case are not throttled at all: their scale timer starts after the first
+    drop (no tare reference, reason timer_after_first_drop, by design)."""
+    for f in (35.0, 40.0):
+        for gamma in (1.0, 1.4):
+            prod = {"dead_zone": f, "floor": f, "pump_min": f, "gamma_true": gamma, "learn": False}
+            skipped = 0
+            for seeds in (SEEDS, SEEDS_B):
+                for shot in _variants(seeds, puck_p=1.65, first_drop=3.0, **prod):
+                    natural = natural_end(shot)
+                    assert natural is not None and 14.0 <= natural <= 16.0, natural
+                    res = run(shot)
+                    if not res.triggered:
+                        assert res.throttle.drop is None and shot.timer_offset > 2.0
+                        skipped += 1
+                        continue
+                    dev = res.end - shot.target_time
+                    assert -1.85 <= dev <= 1.0, (prod, shot.seed, dev)
+                    assert all(f <= p <= 100.0 for p in res.powers)
+            assert skipped <= 3, (prod, skipped)
 
 
 def test_strongly_nonlinear_pump_without_learning() -> None:
@@ -240,13 +361,23 @@ def test_realistic_dead_time_control() -> None:
     OFF with pump exponent 2.0: 2.1 s early to 4.2 s late (one seed: the
     second step goes down before the slow pump has answered the first,
     then rising at x1.2 per ~4.5 s is too slow) - this is the case for
-    turning learning on. Bounds with 0.3 s margin."""
+    turning learning on. Bounds with 0.3 s margin.
+
+    Production configuration (dead zone = pump minimum = floor = F, 1.0.0b2,
+    final pass): F 35 % 2.31 s early to 0.37 s late (5 of 40 more than 1 s
+    early, all marked unreachable: late trigger), F 40 % 1.55 s early to
+    0.42 s late (learning on, pump exponent 1.0). Bound -2.6 .. +1.3 s, every
+    early end marked."""
     for dev, _ in _ends(**FAST, **REAL_DEAD, floor=30.0):
         assert -1.9 <= dev <= 1.1, dev
     for dev, _ in _ends(**FAST, **REAL_DEAD, gamma_true=2.0):
         assert -1.5 <= dev <= 1.05, dev
     for dev, _ in _ends(**FAST, **REAL_DEAD, gamma_true=2.0, learn=False):
         assert -2.45 <= dev <= 4.55, dev
+    for f in (35.0, 40.0):
+        for dev, res in _ends(**FAST, **REAL_DEAD, dead_zone=f, floor=f, pump_min=f):
+            assert -2.6 <= dev <= 1.3, (f, dev)
+            assert res.unreachable == (dev < -1.0), (f, dev)
 
 
 def test_late_slow_shot_dead_time_capped_and_marked() -> None:
@@ -378,7 +509,8 @@ def test_end_boost_hysteresis() -> None:
     boost; 0.5 g behind or two frames in a row do."""
     def throttle() -> object:
         th = tm.ShotThrottle(
-            target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel()
+            target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel(),
+        pump_min=0.0,
         )
         th.triggered = True
         th.command = 60.0
@@ -400,7 +532,8 @@ def test_end_boost_hysteresis() -> None:
 def test_trigger_needs_three_frames() -> None:
     """A single frame with a fast prediction does not trigger."""
     th = tm.ShotThrottle(
-        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel()
+        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel(),
+        pump_min=0.0,
     )
     kw = {"target": 40.0, "lead": 0.15, "power": 100.0, "drop": 2.0}
     # Slow shot: ~2 g at 8 s.
@@ -472,7 +605,7 @@ def test_learning_with_dead_time() -> None:
                             timer_offset=0.3 + seed * 0.12, **case)
                 res = run(shot, model=model)
                 if res.sample is not None:
-                    assert model.update(**res.sample)
+                    assert tm.throttle_update(model, res.sample, shot.pump_min)
                     learned += 1
             assert learned >= 3, (case, gamma_true, learned)
             assert abs(model.gamma / gamma_true - 1.0) <= 0.2, (case, gamma_true, model.gamma)
@@ -497,7 +630,8 @@ def test_control_never_waits_for_learning() -> None:
 
 def test_no_learning_sample_without_response_or_when_disturbed() -> None:
     th = tm.ShotThrottle(
-        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel()
+        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel(),
+        pump_min=0.0,
     )
     step = {"t": 10.0, "from": 100.0, "to": 60.0, "fit": ("line", (2.0, 0.0)),
             "expected": -0.4, "onset": None, "run": 0, "run_t": None}
@@ -506,7 +640,8 @@ def test_no_learning_sample_without_response_or_when_disturbed() -> None:
         th._watch_step(10.0 + i * 0.25, 2.0, None, 8)  # noqa: SLF001
     assert th.sample is None and th.sample_reason == "no_response"
     th = tm.ShotThrottle(
-        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel()
+        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel(),
+        pump_min=0.0,
     )
     th._step = dict(step)  # noqa: SLF001
     for i in range(30):
@@ -514,12 +649,31 @@ def test_no_learning_sample_without_response_or_when_disturbed() -> None:
     assert th.sample is None and th.sample_reason == "disturbed"
     assert th.dead_time == 1.0
     th = tm.ShotThrottle(
-        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel()
+        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel(),
+        pump_min=0.0,
     )
     th._step = dict(step)  # noqa: SLF001
     for i in range(30):
         th._watch_step(11.0 + i * 0.25, 1.2, None, 8)  # noqa: SLF001
-    assert th.sample == {"d_from": 100.0, "d_to": 60.0, "ratio": 0.6}
+    assert th.sample == {"d_from": 100.0, "d_to": 60.0, "ratio": 0.6, "pump_min": 0.0}
+    # 1.0.0b2: the sample stays physical, with the shot's pump minimum for
+    # information (checked in profile %, fitted with the current F).
+    th = tm.ShotThrottle(
+        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel(),
+    )
+    assert th.pump_min == 40.0  # default: the floor (the integration passes F)
+    th._step = dict(step)  # noqa: SLF001
+    for i in range(30):
+        th._watch_step(11.0 + i * 0.25, 1.2, None, 8)  # noqa: SLF001
+    assert th.sample == {"d_from": 100.0, "d_to": 60.0, "ratio": 0.6, "pump_min": 40.0}
+    # A step down to the pump minimum is no sample (a clear reason).
+    th = tm.ShotThrottle(
+        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel(),
+    )
+    th._step = {**step, "to": 40.0}  # noqa: SLF001
+    for i in range(30):
+        th._watch_step(11.0 + i * 0.25, 1.2, None, 8)  # noqa: SLF001
+    assert th.sample is None and th.sample_reason == "below_pump_minimum"
 
 
 def test_no_flow_checked_on_the_ratio_trend_only() -> None:
@@ -527,7 +681,8 @@ def test_no_flow_checked_on_the_ratio_trend_only() -> None:
     (installation's exponent) extrapolates low: only the trend the ratio is
     taken against counts."""
     th = tm.ShotThrottle(
-        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel()
+        target_time=30.0, floor=40.0, model=tm.ThrottleModel(), stop_model=sm.StopModel(),
+        pump_min=0.0,
     )
     step = {"t": 10.0, "from": 100.0, "to": 60.0,
             "fit": ("line", (0.3, 0.0)),  # onset trend: 0.3 g/s (< LEARN_FLOW_MIN)
@@ -536,7 +691,7 @@ def test_no_flow_checked_on_the_ratio_trend_only() -> None:
     th._step = step  # noqa: SLF001
     th._watch_step(14.1, 1.2, None, 8)  # noqa: SLF001
     assert th.sample_reason is None
-    assert th.sample == {"d_from": 100.0, "d_to": 60.0, "ratio": 0.6}
+    assert th.sample == {"d_from": 100.0, "d_to": 60.0, "ratio": 0.6, "pump_min": 0.0}
 
 
 def test_simulation_deterministic() -> None:

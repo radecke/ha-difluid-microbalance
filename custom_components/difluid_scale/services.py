@@ -1,14 +1,17 @@
 """Services: delete a stored brew, learn the auto-stop from a past brew,
 add and delete bean profiles (e.g. from a dashboard), import, delete and
-export pump profiles (0.7.0)."""
+export pump profiles (0.7.0), save, rename and delete recipes (0.9.0)."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.components.number import DOMAIN as NUMBER_DOMAIN
+from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import (
     HomeAssistant,
     ServiceCall,
@@ -18,6 +21,7 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.service import async_register_platform_entity_service
 from homeassistant.util.ulid import ulid_now
 
 from .autostop import REASON_NO_SWITCH_LATENCY
@@ -36,12 +40,15 @@ from .beans import (
     NAME_MAX,
     find_bean_by_name,
     make_bean,
-    without_profile,
+    bean_definition,
+    options_ratio,
     name_error,
 )
 from .const import CONF_BEANS, DOMAIN
 from .coordinator import DifluidConfigEntry
-from .profiles import LibraryError, ProfileError, builtin, parse_profile
+from .profile_editor import ProfileInUse, delete_profile
+from .profiles import LibraryError, ProfileError, builtin, parse_profile, with_stop_exit
+from .recipes import RecipeError
 from .stop_model import (
     SWITCH_LATENCY_TIMEOUT,
     adjusted_overshoot,
@@ -57,6 +64,11 @@ SERVICE_DELETE_BEAN = "delete_bean"
 SERVICE_IMPORT_PROFILE = "import_profile"
 SERVICE_DELETE_PROFILE = "delete_profile"
 SERVICE_EXPORT_PROFILE = "export_profile"
+SERVICE_SAVE_RECIPE = "save_recipe"
+SERVICE_RENAME_RECIPE = "rename_recipe"
+SERVICE_DELETE_RECIPE = "delete_recipe"
+# 1.0.0b8: leave the grind setting or the dose without a value ("—").
+SERVICE_CLEAR_VALUE = "clear_value"
 
 ATTR_ENTRY_ID = "entry_id"
 ATTR_DEVICE_ID = "device_id"
@@ -75,6 +87,7 @@ ATTR_ACTIVE = "active"
 ATTR_PROFILE = "profile"
 ATTR_OVERWRITE = "overwrite"
 ATTR_LABEL = "label"
+ATTR_RECIPE = "recipe"
 
 # Same targeting as the websocket API: entry_id or device_id, or neither
 # when exactly one scale is set up.
@@ -136,6 +149,28 @@ EXPORT_PROFILE_SCHEMA = vol.Schema(
         vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
         # Missing: the active profile.
         vol.Optional(ATTR_LABEL): vol.Any(None, cv.string),
+    }
+)
+# Recipes (0.9.0). save_recipe: without ``name`` the chosen recipe is
+# overwritten with the current settings, with ``name`` a new one is made.
+# ``recipe``: a recipe's name or id.
+SAVE_RECIPE_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+        vol.Optional(ATTR_NAME): vol.Any(None, cv.string),
+    }
+)
+RENAME_RECIPE_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+        vol.Required(ATTR_RECIPE): cv.string,
+        vol.Required(ATTR_NAME): vol.Any(None, cv.string),
+    }
+)
+DELETE_RECIPE_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+        vol.Required(ATTR_RECIPE): cv.string,
     }
 )
 # Exactly one of name, bean_id, active: true (checked in the handler, so the
@@ -382,7 +417,7 @@ def async_register_services(hass: HomeAssistant) -> None:
             found = autostop.throttle.profiles.library.get(profile)
             if found is None:
                 raise _bean_error("profile_unknown", label=profile)
-            profile = found.label
+            profile = found.id  # referenced by its stable id (0.9.0)
         bean = make_bean(
             ulid_now(),
             name,
@@ -391,8 +426,18 @@ def async_register_services(hass: HomeAssistant) -> None:
             call.data.get(ATTR_SHOT_TIME),
             profile,
         )
+        # Its profile and ratios go to the bean states, the options keep
+        # its definition (0.8.0b2).
+        autostop.add_bean_state(bean)
         hass.config_entries.async_update_entry(
-            entry, options={**entry.options, CONF_BEANS: [*beans, bean]}
+            entry,
+            options={
+                **entry.options,
+                CONF_BEANS: [
+                    *(entry.options.get(CONF_BEANS) or []),
+                    bean_definition(bean, options_ratio(bean)),
+                ],
+            },
         )
         # The first bean is always activated (with beans one is active).
         active = call.data[ATTR_ACTIVATE] or not beans
@@ -409,7 +454,7 @@ def async_register_services(hass: HomeAssistant) -> None:
         if BEAN_SHOT_TIME in bean:
             response["shot_time"] = bean[BEAN_SHOT_TIME]
         if BEAN_PROFILE in bean:
-            response["profile"] = bean[BEAN_PROFILE]
+            response["profile"] = found.label
         response["ratios"] = dict(bean[BEAN_RATIOS])  # per pump profile (0.7.0b6)
         return response
 
@@ -419,15 +464,21 @@ def async_register_services(hass: HomeAssistant) -> None:
         entry = _bean_entry(hass, call)
         throttle = entry.runtime_data.autostop.throttle
         try:
-            profile = parse_profile(call.data[ATTR_PROFILE])
+            profile = parse_profile(call.data[ATTR_PROFILE], strict_top=True)
         except ProfileError as err:
             raise _bean_error("profile_invalid", error=str(err)) from err
+        library = throttle.profiles.library
+        old = next((p for p in library.user if p.key == profile.key), None)
         try:
-            replaced = throttle.profiles.library.add(
-                profile, overwrite=call.data[ATTR_OVERWRITE]
-            )
+            replaced = library.add(profile, overwrite=call.data[ATTR_OVERWRITE])
         except LibraryError as err:
             raise _bean_error(err.key, label=err.label) from err
+        if replaced and old is not None:
+            # Like a save in the profile editor: a chosen recipe's value
+            # for a field whose stored value changed no longer runs.
+            new = library.get(old.id)
+            if new is not None:
+                entry.runtime_data.autostop.recipes.profile_saved(old, new)
         if call.data[ATTR_ACTIVATE]:
             throttle.select_profile(profile.label)
         else:
@@ -443,18 +494,17 @@ def async_register_services(hass: HomeAssistant) -> None:
     def _delete_profile(call: ServiceCall) -> ServiceResponse:
         """Delete a user profile; the active one falls back to Standard."""
         entry = _bean_entry(hass, call)
-        throttle = entry.runtime_data.autostop.throttle
+        autostop = entry.runtime_data.autostop
         try:
-            profile = throttle.profiles.library.remove(call.data[ATTR_LABEL])
+            # A profile a recipe uses stays (0.9.0): the recipes are named.
+            profile = delete_profile(autostop, call.data[ATTR_LABEL])
+        except ProfileInUse as err:
+            raise _bean_error(
+                "profile_in_recipe", label=err.label, recipes=", ".join(err.recipes)
+            ) from err
         except LibraryError as err:
             raise _bean_error(err.key, label=err.label) from err
-        # Beans that named it lose their profile (else the options flow
-        # could not show them); their ratio follows their Standard ratio.
-        new_options = without_profile(entry.options, profile.label)
-        if new_options is not None:
-            hass.config_entries.async_update_entry(entry, options=new_options)
-        throttle.profiles_changed()
-        return {"label": profile.label, "active": throttle.profiles.active.label}
+        return {"label": profile.label, "active": autostop.throttle.profiles.active.label}
 
     @callback
     def _export_profile(call: ServiceCall) -> ServiceResponse:
@@ -465,11 +515,19 @@ def async_register_services(hass: HomeAssistant) -> None:
         profile = library.get(label) if label else library.active
         if profile is None:
             raise _bean_error("profile_unknown", label=label)
+        data = profile.to_json()
+        if profile.builtin and not profile.throttle:
+            # 1.0.0b4: as a duplicate, the built-in's stop at its ratio as
+            # an exit of the last phase (adjustable in the recipe), so an
+            # import of it stops by itself (an own profile without a stop
+            # exit is stopped by hand). Target time is its throttle.
+            autostop = entry.runtime_data.autostop
+            data = with_stop_exit(data, autostop.original_ratio(profile.label))
         return {
             "label": profile.label,
             "builtin": builtin(profile.label) is not None,
             "active": profile.label == library.active.label,
-            "profile": profile.to_json(),
+            "profile": data,
         }
 
     @callback
@@ -495,11 +553,20 @@ def async_register_services(hass: HomeAssistant) -> None:
             bean = autostop.active_bean
             if bean is None:
                 raise _bean_error("bean_none_active")
+        # A bean a recipe uses stays (0.9.0): the recipes are named.
+        if names := autostop.recipes.using_bean(bean[BEAN_ID]):
+            raise _bean_error(
+                "bean_in_recipe", bean=bean[BEAN_NAME], recipes=", ".join(names)
+            )
         hass.config_entries.async_update_entry(
             entry,
             options={
                 **entry.options,
-                CONF_BEANS: [b for b in beans if b[BEAN_ID] != bean[BEAN_ID]],
+                CONF_BEANS: [
+                    b
+                    for b in entry.options.get(CONF_BEANS) or []
+                    if not (isinstance(b, Mapping) and str(b.get(BEAN_ID)) == bean[BEAN_ID])
+                ],
             },
         )
         # Same as a delete in the options flow: if it was the active one, the
@@ -508,6 +575,78 @@ def async_register_services(hass: HomeAssistant) -> None:
         autostop.async_options_updated()
         return {"bean_id": bean[BEAN_ID], "name": bean[BEAN_NAME]}
 
+    def _recipe_error(err: RecipeError) -> ServiceValidationError:
+        return _bean_error(err.key, **err.placeholders)
+
+    @callback
+    def _save_recipe(call: ServiceCall) -> ServiceResponse:
+        """Save the current settings as the chosen recipe, or as a new one
+        (``name``), which is then chosen."""
+        entry = _bean_entry(hass, call)
+        recipes = entry.runtime_data.autostop.recipes
+        # An empty name (e.g. an empty template) counts as not given.
+        name = (call.data.get(ATTR_NAME) or "").strip() or None
+        try:
+            recipe, created = recipes.save(name)
+        except RecipeError as err:
+            raise _recipe_error(err) from err
+        return {"recipe_id": recipe["id"], "name": recipe["name"], "created": created}
+
+    @callback
+    def _rename_recipe(call: ServiceCall) -> ServiceResponse:
+        """Rename a recipe."""
+        entry = _bean_entry(hass, call)
+        recipes = entry.runtime_data.autostop.recipes
+        try:
+            recipe = recipes.rename(call.data[ATTR_RECIPE], call.data[ATTR_NAME] or "")
+        except RecipeError as err:
+            raise _recipe_error(err) from err
+        return {"recipe_id": recipe["id"], "name": recipe["name"]}
+
+    @callback
+    def _delete_recipe(call: ServiceCall) -> ServiceResponse:
+        """Delete a recipe (the settings stay as they are)."""
+        entry = _bean_entry(hass, call)
+        recipes = entry.runtime_data.autostop.recipes
+        try:
+            recipe = recipes.delete(call.data[ATTR_RECIPE])
+        except RecipeError as err:
+            raise _recipe_error(err) from err
+        return {"recipe_id": recipe["id"], "name": recipe["name"]}
+
+    async def _clear_value(entity: Any, call: ServiceCall) -> None:
+        """Entity service (1.0.0b8): the number "Grind setting" or "Dose"
+        without a value (state ``unknown``; the card's − on the range's
+        minimum). ``number.set_value`` cannot set "no value". Other numbers
+        of the integration: skipped when reached through an area, device or
+        label, refused when named."""
+        clear = getattr(entity, "async_clear_value", None)
+        if clear is not None:
+            await clear()
+            return
+        if entity.entity_id in cv.ensure_list(call.data.get(ATTR_ENTITY_ID)):
+            raise _bean_error("clear_value_unsupported", entity_id=entity.entity_id)
+
+    async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        SERVICE_CLEAR_VALUE,
+        entity_domain=NUMBER_DOMAIN,
+        func=_clear_value,
+        schema=None,
+    )
+    for service, handler, schema in (
+        (SERVICE_SAVE_RECIPE, _save_recipe, SAVE_RECIPE_SCHEMA),
+        (SERVICE_RENAME_RECIPE, _rename_recipe, RENAME_RECIPE_SCHEMA),
+        (SERVICE_DELETE_RECIPE, _delete_recipe, DELETE_RECIPE_SCHEMA),
+    ):
+        hass.services.async_register(
+            DOMAIN,
+            service,
+            handler,
+            schema=schema,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
     hass.services.async_register(
         DOMAIN,
         SERVICE_DELETE_BREW,

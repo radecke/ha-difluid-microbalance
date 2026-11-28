@@ -60,7 +60,9 @@ def tclock(clock: Clock) -> Generator[Clock]:
 async def _setup_profiles(
     hass: HomeAssistant, entry, *, mode: str = "throttle", profile: str | None = None,
     pump: bool = True,
+    pump_min: float = 0.0,
 ) -> None:
+    """``pump_min`` (1.0.0b2): 0 = not measured, profiles act 1:1."""
     options = dict(OPTIONS, stop_switch=PLUG)
     if pump:
         options["pump_power"] = PUMP
@@ -68,7 +70,8 @@ async def _setup_profiles(
     hass.config_entries.async_update_entry(entry, options=options)
     await _setup(hass, entry)
     throttle = entry.runtime_data.autostop.throttle
-    entry.runtime_data.autostop.set_target(36.0)
+    entry.runtime_data.autostop.set_ratio(2.0)  # x the 18 g each _shot weighs
+    throttle.set_pump_min(pump_min)
     throttle.set_mode(mode)
     if profile is not None:
         throttle.select_profile(profile)
@@ -115,10 +118,14 @@ async def test_select_options_default_and_persistence(
     await hass.async_block_till_done()
     assert _state(hass, SELECT) == "Mein Profil"
     stored = hass_storage[STOP_STORAGE_KEY.format(entry.entry_id)]
-    assert stored["minor_version"] == 4  # 0.7.0b5: built-in profile ids
+    assert stored["minor_version"] == 6  # 0.7.0b5: built-in profile ids
     profiles = stored["data"]["throttle"]["profiles"]
     assert profiles["active"] == "Mein Profil"
-    assert profiles["user"] == [MINE]  # unknown fields kept
+    # Unknown fields kept; 0.9.0: plus the stable id (``x_id``).
+    assert [{k: v for k, v in u.items() if k != "x_id"} for u in profiles["user"]] == [
+        {**MINE, "x_format": 2}  # 1.0.0b2: the format marker
+    ]
+    assert profiles["user"][0]["x_id"]
     with pytest.raises(ServiceValidationError):
         await hass.services.async_call(
             "select", "select_option", {"entity_id": SELECT, "option": "Nope"}, blocking=True
@@ -161,7 +168,9 @@ async def test_import_export_delete_services(
     assert res["profile"]["x_mine"] == {"keep": True} and res["profile"]["description"] == "neu"
     res = await _call(hass, "export_profile", {"label": "blooming"})
     assert res["label"] == "blooming" and res["builtin"] is True
-    assert res["profile"]["phases"][1]["pump"] == 0
+    # 1.0.0b2: the pause object and the format marker.
+    assert res["profile"]["phases"][1]["pump"] == {"target": "pause"}
+    assert res["profile"]["x_format"] == 2
     with pytest.raises(ServiceValidationError):
         await _call(hass, "export_profile", {"label": "Nope"})
     # Delete: built-ins never; the active one falls back to Standard.
@@ -240,7 +249,9 @@ async def test_diagnostics_carry_profiles(
     await _setup_profiles(hass, entry, mode="observe", profile="blooming")
     await _call(hass, "import_profile", {"profile": MINE}, response=False)
     diag = await async_get_config_entry_diagnostics(hass, entry)
-    assert diag["throttle"]["profiles"] == {"active": "blooming", "user_profiles": 1}
+    assert diag["throttle"]["profiles"] == {
+        "active": "blooming", "active_id": "blooming", "user_profiles": 1
+    }
     assert "Mein Profil" not in json.dumps(diag)  # contents are not dumped
 
 
@@ -323,7 +334,7 @@ async def test_zielzeit_runs_only_the_throttle(
     hass: HomeAssistant, entry, no_ble, lovelace, tclock
 ) -> None:
     """Zielzeit: no profile run at all (the throttle is the only writer)."""
-    await _setup_profiles(hass, entry, profile="target_time")
+    await _setup_profiles(hass, entry, profile="target_time", pump_min=40.0)
     mock_plug(hass)
     pump = Pump(hass)
     coord = entry.runtime_data
@@ -508,7 +519,7 @@ async def test_zielzeit_needs_no_prepare(
     hass: HomeAssistant, entry, no_ble, lovelace, tclock
 ) -> None:
     """Zielzeit keeps its 0.6.0 gating (a relay start matched to a brew)."""
-    await _setup_profiles(hass, entry, profile="target_time")
+    await _setup_profiles(hass, entry, profile="target_time", pump_min=40.0)
     mock_plug(hass)
     pump = Pump(hass)
     coord = entry.runtime_data
@@ -621,7 +632,8 @@ async def test_deleted_profile_leaves_beans(
     )
     schema = flow["data_schema"].schema
     key = next(k for k in schema if str(k) == "profile")
-    assert "none" in schema[key].config["options"]
+    # 0.9.0: options with value (the stable id) and label.
+    assert "none" in [o["value"] for o in schema[key].config["options"]]
     assert (key.description or {}).get("suggested_value") is None
     result = await hass.config_entries.options.async_configure(
         flow["flow_id"], {"name": "A", "ratio": 2.0, "profile": "none"}
@@ -909,7 +921,7 @@ async def test_zielzeit_relay_lost_restores(
     hass: HomeAssistant, entry, no_ble, lovelace, tclock
 ) -> None:
     """T6: relay on -> unavailable mid-throttle ends the Zielzeit shot too."""
-    await _setup_profiles(hass, entry, profile="target_time")
+    await _setup_profiles(hass, entry, profile="target_time", pump_min=40.0)
     mock_plug(hass)
     pump = Pump(hass)
     coord = entry.runtime_data
@@ -942,7 +954,7 @@ async def test_tare_window_option_migrated_away(
     entry.add_to_hass(hass)
     hass.states.async_set(PLUG, "off", PLUG_ATTRS)
     await _setup(hass, entry)
-    assert entry.minor_version == 4
+    assert entry.minor_version == 5
     assert "tare_window" not in entry.options
     assert entry.options == {k: v for k, v in old.items() if k != "tare_window"}
     form = await _options_step(hass, entry, "detection")
@@ -973,14 +985,16 @@ async def test_store_written_by_0_6_0b2(
     throttle = stop.throttle
     assert _state(hass, SELECT) == "target_time"
     assert throttle.mode == "throttle" and throttle.learning is True
-    assert throttle.target_time == 28.0 and throttle.floor == 45.0
+    # 1.0.0b2: the old floor 45 is not taken over: not measured.
+    assert throttle.target_time == 28.0 and throttle.pump_min == 0.0
+    assert throttle.pump_min_reset
     assert throttle.last_relay_off == 1763884800.0
     assert throttle.restore_pending == set()
     assert stop.model.to_dict() == data["data"]["model"]
     stop.async_schedule_save()
     await stop.async_flush()
     saved = hass_storage[key]
-    assert saved["minor_version"] == 4
+    assert saved["minor_version"] == 6
     assert saved["data"]["throttle"]["profiles"]["active"] == "target_time"
     assert saved["data"]["throttle"]["restore_pending"] == []
 

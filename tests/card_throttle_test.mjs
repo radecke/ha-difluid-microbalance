@@ -263,7 +263,7 @@ function renderCard(setup) {
     c._index = 0;
     c._cache.set("b1", { ...un, profile: PROFILE });
   });
-  assert.match(card._els.stats.innerHTML, /grind finer · floor reached/);
+  assert.match(card._els.stats.innerHTML, /grind finer · pump minimum reached/);
   const de = renderCard((c) => {
     c._hass = { language: "de" };
     const r = { ...BREW, throttle: { ...THROTTLE, unreachable: true, unreachable_reason: "rate_limit" } };

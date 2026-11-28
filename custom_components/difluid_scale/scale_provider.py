@@ -87,13 +87,18 @@ class ProviderEventHub:
 
     def emit_sample(
         self,
-        weight_g: float,
+        weight_g: float | None,
         flow_g_s: float | None,
         timer_count: int | None,
         arrival_monotonic: float,
         arrival_wall: float,
     ) -> None:
-        """Every frame, also when the weight did not change."""
+        """Every frame, also when the weight did not change.
+
+        ``weight_g`` None = frame received, weight not convertible to grams
+        (e.g. the scale shows "gering"); consumers must never take it as a
+        value.
+        """
         self._emit(
             "on_sample",
             weight_g,

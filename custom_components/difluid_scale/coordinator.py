@@ -658,15 +658,16 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
                 self._guarded("weight unit", self._weight_unconvertible)
             else:
                 self._unit_warned = False
-                # Every frame goes to the provider listeners, also one whose
-                # weight did not change (the hub isolates listener errors).
-                self.provider.hub.emit_sample(
-                    grams,
-                    new_sensor.flow_rate,
-                    new_sensor.timer,
-                    time.monotonic(),
-                    time.time(),
-                )
+            # Every frame goes to the provider listeners, also one whose
+            # weight did not change or is not convertible to grams (then
+            # ``None``, contract 1.0; the hub isolates listener errors).
+            self.provider.hub.emit_sample(
+                grams,
+                new_sensor.flow_rate,
+                new_sensor.timer,
+                time.monotonic(),
+                time.time(),
+            )
         elif (new_status := parse_status(frame)) is not None:
             if self._status is None or new_status.raw != self._status.raw:
                 self._changed = True
@@ -695,17 +696,17 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
 
     @callback
     def _weight_unconvertible(self) -> None:
-        """A weight frame in a unit without a gram conversion ("gering"): no
-        sample reaches the provider listeners (the contract carries grams
-        only). Warned once while it lasts, if a consumer is listening."""
+        """A weight frame in a unit without a gram conversion ("gering"): the
+        provider listeners get the sample with ``weight_g=None``. Warned once
+        while it lasts, if a consumer is listening."""
         if self._unit_warned:
             return
         self._unit_warned = True
         _LOGGER.log(
             logging.WARNING if len(self.provider.hub) else logging.DEBUG,
             "%s: the scale shows the weight in a unit that cannot be converted "
-            "to grams: no weight samples are passed on until it shows grams or "
-            "ounces again",
+            "to grams: samples are passed on without a weight until it shows "
+            "grams or ounces again",
             self.address,
         )
 

@@ -249,7 +249,7 @@ async def test_on_sample_is_in_grams_whatever_the_scale_displays(
 ) -> None:
     """Gram frames are raw x10 g, ounce frames raw x1000 oz (converted with
     28.3495 g/oz, protocol.py SensorData.weight_grams); 'gering' has no gram
-    conversion: no sample."""
+    conversion: a sample with weight None."""
     await _setup(hass, entry)
     coord = entry.runtime_data
     Scale(coord, clock)
@@ -266,12 +266,18 @@ async def test_on_sample_is_in_grams_whatever_the_scale_displays(
     coord._on_notification(  # noqa: SLF001
         None, bytearray(sensor_frame(36.0, 0.0, 3, unit=WeightUnit.GERING))
     )
-    assert len(rec.samples) == 2
+    assert [s[0] for s in rec.samples] == [36.0, 36.0, None]
+    # Every such frame is passed on, flow/timer as decoded.
+    coord._on_notification(  # noqa: SLF001
+        None, bytearray(sensor_frame(36.0, 0.0, 4, unit=WeightUnit.GERING))
+    )
+    assert [s[0] for s in rec.samples] == [36.0, 36.0, None, None]
+    assert rec.samples[-1][2] == 4
     # Back to grams: the stream continues.
     coord._on_notification(  # noqa: SLF001
         None, bytearray(sensor_frame(36.5, 0.0, 4, unit=WeightUnit.GRAM))
     )
-    assert [s[0] for s in rec.samples] == [36.0, 36.0, 36.5]
+    assert [s[0] for s in rec.samples] == [36.0, 36.0, None, None, 36.5]
 
 
 async def test_gering_warns_once_only_with_a_consumer(

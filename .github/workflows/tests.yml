@@ -24,6 +24,9 @@ jobs:
           python -m pip install "pytest-homeassistant-custom-component==0.13.333"
           constraints="$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
           python -m pip install -c "$constraints" aioesphomeapi serialx zeroconf cryptography
+          # Requirements of the bluetooth and usb components (the integration imports bluetooth).
+          reqs="$(python -c 'import homeassistant, json, pathlib; c = pathlib.Path(homeassistant.__file__).parent / "components"; print(" ".join(r for d in ("bluetooth", "usb") for r in json.loads((c / d / "manifest.json").read_text())["requirements"]))')"
+          python -m pip install -c "$constraints" $reqs
       - name: pytest
         run: python -m pytest -q -p no:cacheprovider
 

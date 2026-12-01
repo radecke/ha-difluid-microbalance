@@ -7,17 +7,17 @@
 
 # DiFluid Microbalance for Home Assistant
 
-A Home Assistant custom integration for the **DiFluid Microbalance** coffee scale over Bluetooth Low Energy.
+A Home Assistant custom integration for the **DiFluid Microbalance** coffee scale. It connects to the scale through Bluetooth Low Energy (BLE).
 
-- **Live scale:** weight, flow rate, brew timer and battery; tare and timer control from Home Assistant; the scale's settings (weight unit, auto timer start and stop); an event for the buttons on the scale.
-- **Scale interface for Coffee Assistant:** the integration offers every weight frame, the scale's timer and the commands tare (used by the station's Tare button) and stop timer to [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant) (a separate integration, 1.0.0 or newer), which turns them into brew recording, auto-stop, pump profiles, beans and recipes. Without Coffee Assistant the scale works as before.
-- **Diagnostics** download.
+- **Live scale:** the integration shows weight, flow rate, brew timer and battery. You can tare the scale and control its timer from Home Assistant. You can change the settings of the scale: weight unit, auto timer start and auto timer stop. An event entity reports the buttons on the scale.
+- **Scale interface for Coffee Assistant:** the integration sends each weight frame and the timer of the scale to [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant). Coffee Assistant is a separate integration (1.0.0 or newer). It can send the commands tare and stop timer to the scale. The **Tare** button of the station uses the tare command. Coffee Assistant uses these data for brew recording, auto-stop, pump profiles, beans and recipes. Without Coffee Assistant, the scale operates as before.
+- **Diagnostics:** you can download a diagnostics file.
 
 Tested with model `DFT-S101`, firmware `V320` and `V326`.
 
-> Not affiliated with or endorsed by DiFluid.
+> This project is not affiliated with DiFluid. DiFluid does not endorse this project.
 
-**Brew features moved.** Brew recording and history, the brew card, auto-stop, pump profiles and pump throttle, beans, recipes and the profile editor were part of DiFluid Microbalance up to 1.0.0b9 and are now in **[Coffee Assistant](https://github.com/radecke/ha-coffee-assistant)**. They work with this scale precisely, and with any other scale through its entities. Coming from DiFluid 0.7.0 or 1.0.0b? See [Upgrading](docs/upgrading.md): your brews, learning, beans and recipes can be imported.
+**The brew features moved.** Up to 1.0.0b9, DiFluid Microbalance contained these features: brew recording and history, the brew card, auto-stop, pump profiles and pump throttle, beans, recipes and the profile editor. These features are now in **[Coffee Assistant](https://github.com/radecke/ha-coffee-assistant)**. They use all data of this scale. With any other scale, they use the entities of that scale. If you used DiFluid 0.7.0 or 1.0.0b, read the [upgrade guide](docs/upgrading.md). You can import your brews, learning data, beans and recipes.
 
 ## Contents
 
@@ -25,8 +25,8 @@ Tested with model `DFT-S101`, firmware `V320` and `V326`.
 - [Installation](#installation)
 - [Setup](#setup)
 - [Entities](#entities)
-- [Using it with Coffee Assistant](#using-it-with-coffee-assistant)
-- [Upgrading from 0.7.0 or 1.0.0b](#upgrading-from-070-or-100b)
+- [Use with Coffee Assistant](#use-with-coffee-assistant)
+- [Upgrade from 0.7.0 or 1.0.0b](#upgrade-from-070-or-100b)
 - [Limitations](#limitations)
 - [Troubleshooting](#troubleshooting)
 - [Development and tests](#development-and-tests)
@@ -34,91 +34,120 @@ Tested with model `DFT-S101`, firmware `V320` and `V326`.
 ## Requirements
 
 - **Home Assistant 2026.5.4 or newer.**
-- A working [Bluetooth](https://www.home-assistant.io/integrations/bluetooth/) setup with an adapter or proxy that supports **active connections** (e.g. an ESPHome Bluetooth proxy).
+- A [Bluetooth](https://www.home-assistant.io/integrations/bluetooth/) integration that operates correctly. Its adapter or proxy must support **active connections**, for example an ESPHome Bluetooth proxy.
 
 ## Installation
 
 ### HACS (recommended)
 
 1. In HACS, search for **DiFluid Microbalance**.
-2. Download it and restart Home Assistant.
+2. Download the integration.
+3. Restart Home Assistant.
 
 ### HACS custom repository (fallback)
 
-If the integration does not show up in the search yet:
+If the HACS search does not show the integration, do these steps:
 
-1. In HACS, open the menu → **Custom repositories**.
-2. Add `https://github.com/radecke/ha-difluid-microbalance` with type **Integration**.
-3. Download **DiFluid Microbalance** and restart Home Assistant.
+1. In HACS, open the menu and select **Custom repositories**.
+2. Add `https://github.com/radecke/ha-difluid-microbalance` with the type **Integration**.
+3. Download **DiFluid Microbalance**.
+4. Restart Home Assistant.
 
 ### Manual
 
-Copy `custom_components/difluid_scale` into your `config/custom_components/` folder and restart Home Assistant.
+1. Copy `custom_components/difluid_scale` into the folder `config/custom_components/`.
+2. Restart Home Assistant.
 
 ## Setup
 
-Turn the scale on. Home Assistant discovers it automatically; confirm the discovery. You can also add it via **Settings → Devices & services → Add integration → DiFluid Microbalance**.
+1. Start the scale. Home Assistant discovers the scale automatically.
+2. In **Settings → Devices & services**, add the discovered **DiFluid Microbalance**.
 
-A scale can be replaced without losing anything: **Settings → Devices & services → DiFluid Microbalance → Reconfigure** keeps history, settings and entity IDs.
+If Home Assistant does not discover the scale, select **Settings → Devices & services → Add integration → DiFluid Microbalance**.
+
+You can replace a scale and keep all data. Select **Settings → Devices & services → DiFluid Microbalance → Reconfigure**. This keeps the history, the settings and the entity IDs.
 
 ## Entities
 
-Entity IDs in the examples assume a scale named "Microbalance", e.g. `sensor.microbalance_weight`.
+The examples use a scale with the name "Microbalance", for example `sensor.microbalance_weight`.
 
 | Group | Entities |
 |---|---|
-| Scale | **Weight** (g; ounce readings are converted to grams), **Flow rate** (g/s), **Timer** (brew timer, counts in seconds as observed; unit not documented), **Battery** (%; attributes `charging`, `device_state`), **Device state** (idle, timing, paused, …), **Connected** (binary sensor for the BLE connection, always available) |
-| Scale controls | **Tare**, **Start / Stop / Reset timer** (buttons); **Auto timer start** / **Auto timer stop** (switches for the scale's "auto detect / auto stop timing" settings); **Weight unit** (select: gram / ounce / gering — the third unit as named in the DiFluid protocol; no gram conversion is documented, so the weight shows no value in this mode) |
-| Scale buttons | **Key press** (event entity for buttons pressed *on the scale*: `power_click`, `timer_click`, `power_double`, `timer_double`, `power_long`, `timer_long`, `timer_press`) |
+| Scale | **Weight** (g. The integration converts ounce values to grams.) · **Flow rate** (g/s) · **Timer** (brew timer. It counts in seconds on the device. The DiFluid documentation does not give the unit.) · **Battery** (%. Attributes `charging` and `device_state`.) · **Device state** (for example idle, timing, paused) · **Connected** (binary sensor for the BLE connection. It is always available.) |
+| Scale controls | **Tare**, **Start / Stop / Reset timer** (buttons) · **Auto timer start** and **Auto timer stop** (switches for the settings "auto detect timing" and "auto stop timing" of the scale) · **Weight unit** (select: gram, ounce or gering. "gering" is the name of the third unit in the DiFluid protocol. The protocol gives no conversion to grams. Thus the weight shows no value in this mode.) |
+| Scale buttons | **Key press** (event entity for the buttons *on the scale*: `power_click`, `timer_click`, `power_double`, `timer_double`, `power_long`, `timer_long`, `timer_press`) |
 
-## Using it with Coffee Assistant
+## Use with Coffee Assistant
 
-Install [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant) and add a **coffee station**; choose this scale as the station's *Scale integration*. The station then receives every weight frame, the scale's timer and its state, and can tare the scale (the station's **Tare** button) and stop its timer. DiFluid and Coffee Assistant do not import each other: if Coffee Assistant is not installed, DiFluid runs unchanged.
+1. Install [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant).
+2. Add a **coffee station**.
+3. Select this scale as the *Scale integration* of the station.
 
-The scale interface is described in Coffee Assistant's [scale interface documentation](https://github.com/radecke/ha-coffee-assistant/blob/main/docs/scale_provider.md) (for developers of other scale integrations). This integration implements it with these capabilities: timer count, timer state, tare, flow, and whether the scale's *Auto timer stop* setting is on.
+The station then gets each weight frame, the timer and the state of the scale. The station can tare the scale (the **Tare** button of the station) and stop the timer of the scale. DiFluid and Coffee Assistant do not import each other. If Coffee Assistant is not installed, DiFluid operates without changes.
 
-## Upgrading from 0.7.0 or 1.0.0b
+The [scale interface documentation](https://github.com/radecke/ha-coffee-assistant/blob/main/docs/scale_provider.md) of Coffee Assistant describes the scale interface for developers of other scale integrations. This integration supplies these capabilities: timer count, timer state, tare, flow, and the state of the *Auto timer stop* setting of the scale.
 
-With 1.0.0 the brew features left this integration. On the first start it
+## Upgrade from 0.7.0 or 1.0.0b
 
-- removes the brew entities from the entity registry (the entities of the scale stay),
-- keeps your stored brews, learning, beans, recipes and options untouched until Coffee Assistant has imported them, and shows a repair issue that says so,
-- removes the old brew card resource (`/difluid_scale/…`) from your dashboards.
+With 1.0.0, the brew features left this integration. At the first start, the integration does these steps:
 
-Install Coffee Assistant and use *Import data from DiFluid* when you add the station. Everything that changed (entity IDs, services, event, card) and how to go back is listed in the [upgrade guide](docs/upgrading.md).
+- It removes the brew entities from the entity registry. The entities of the scale stay.
+- It keeps your stored brews, learning data, beans, recipes and options without changes until Coffee Assistant imports them. A repair issue tells you this.
+- It removes the old resource of the brew card (`/difluid_scale/…`) from your dashboards.
+
+Then do these steps:
+
+1. Install Coffee Assistant.
+2. When you add the station, select *Import data from DiFluid*.
+
+The [upgrade guide](docs/upgrading.md) lists all changes: entity IDs, services, event and card. It also tells how to return to the old version.
 
 ## Limitations
 
-- The scale accepts **one** BLE connection. While Home Assistant is connected, the DiFluid app cannot connect. Disable the integration temporarily to use the app.
-- Powering the scale off via Bluetooth does not work. The documented command is acknowledged, but the scale stays on.
-- The scale does not accept settings while the timer is running.
-- The scale sends no weight while its timer is paused; weight updates resume when the timer runs again or is reset.
-- With the scale set to **ounces** the flow is taken as g/s like in grams (not verified with a recording). The unit "gering" has no gram conversion: the weight shows no value, and Coffee Assistant sees frames without a usable weight.
-- Only the cleartext channel is used. The encrypted channel requires DiFluid's server-side activation and is not supported.
+- The scale accepts only **one** BLE connection. When Home Assistant is connected, the DiFluid app cannot connect. To use the app, disable the integration for that time.
+- The Bluetooth command for power-off does not operate correctly. The scale acknowledges the documented command, but the scale stays on.
+- The scale does not accept settings when its timer runs.
+- The scale sends no weight when its timer is paused. The weight updates start again when the timer runs again or after a reset of the timer.
+- If the scale uses **ounces**, the integration reads the flow as g/s, the same as in grams. Not tested with a recording.
+- The unit "gering" has no conversion to grams. The weight shows no value, and Coffee Assistant gets frames without a usable weight.
+- The integration uses only the cleartext channel. The encrypted channel must have a server-side activation by DiFluid. The integration does not support the encrypted channel.
 
 ## Troubleshooting
 
-- **The scale is not found or does not connect.** It needs an adapter or proxy with active connections, and the DiFluid app must not be connected. Right after power-on the scale sometimes refuses the notification subscription (`Insufficient authorization`), so the integration waits 1 s after connecting before it subscribes and leaves 0.3 s between its setup commands.
-- **A repair issue says the brew features moved to Coffee Assistant.** See [Upgrading](docs/upgrading.md). It disappears by itself once the data was imported. If you do not use the brew features you can ignore it; the old data is kept until you remove the scale.
-- **Diagnostics:** **Settings → Devices & services → DiFluid Microbalance → ⋮ → Download diagnostics** gives the entry, device info and firmware, the connection state, the scale's settings, the scale interface (contract version, capabilities, number of listeners) and the state of the Coffee Assistant import. The Bluetooth address and the serial number are redacted.
-- **Debug log:** a raw weight jump of 50 g or more between two readings is logged at debug level with the frame data and the last raw notifications, to track down broken frames (placing or lifting a cup does this too).
+- **Home Assistant does not find the scale, or the scale does not connect.**
+  - The scale must have an adapter or proxy with active connections.
+  - The DiFluid app must not be connected.
+  - Directly after start, the scale sometimes does not accept the notification subscription (`Insufficient authorization`). Thus the integration waits 1 s after the connection before it subscribes. It waits 0.3 s between its setup commands.
+- **A repair issue says that the brew features moved to Coffee Assistant.** Read the [upgrade guide](docs/upgrading.md). The issue closes automatically after the import of the data. If you do not use the brew features, you can ignore the issue. The integration keeps the old data until you remove the scale.
+- **Diagnostics:** select **Settings → Devices & services → DiFluid Microbalance → ⋮ → Download diagnostics**. The file contains these data:
+  - the entry, the device info and the firmware,
+  - the connection state and the settings of the scale,
+  - the scale interface: contract version, capabilities and number of listeners,
+  - the state of the Coffee Assistant import.
+
+  The file does not contain the Bluetooth address and the serial number.
+- **Debug log:** if the raw weight changes by 50 g or more between two readings, the integration writes a debug log entry. The entry contains the frame data and the last raw notifications. Use it to find broken frames. A cup that you put on the scale or lift from the scale also causes this entry.
 
 Issues: [github.com/radecke/ha-difluid-microbalance/issues](https://github.com/radecke/ha-difluid-microbalance/issues)
 
 ## Development and tests
 
-The suite needs the Home Assistant test helpers: `pytest-homeassistant-custom-component` up to Home Assistant 2026.10, `pytest-homeassistant` (same version as Home Assistant) from 2026.11 on; then `pytest` from the repository root. It is run against the minimum version from `hacs.json` and the current release (see `.github/workflows/tests.yml`).
+The tests use the test helpers of Home Assistant:
 
-- `tests/test_protocol.py`: frame and command encoding of the DiFluid protocol.
-- `tests/test_connection.py`: connection handling, frame input, setup and unload races, device info, timer buttons and reconfigure.
-- `tests/test_integration.py`: helpers (a fake scale that sends frames) and setup, entities, unload and buttons.
+- Up to Home Assistant 2026.10: `pytest-homeassistant-custom-component`.
+- From Home Assistant 2026.11: `pytest-homeassistant`, with the same version as Home Assistant.
+
+Run `pytest` from the root of the repository. The CI runs the tests against the minimum version from `hacs.json` and against the current release (see `.github/workflows/tests.yml`).
+
+- `tests/test_protocol.py`: frame encoding and command encoding of the DiFluid protocol.
+- `tests/test_connection.py`: connection handling, frame input, races at setup and unload, device info, timer buttons and reconfigure.
+- `tests/test_integration.py`: helpers (a fake scale that sends frames), setup, entities, unload and buttons.
 - `tests/test_provider.py`: the scale interface for Coffee Assistant (registration, one event per frame, timer state, connection, commands, unregistration).
-- `tests/test_migration.py`: the hand-over of the brew features (migration of 0.7.0 and 1.0.0b entries, import marker, repair issue, old resource), with anonymised stores from real installations in `tests/fixtures`.
+- `tests/test_migration.py`: the hand-over of the brew features (migration of 0.7.0 and 1.0.0b entries, import marker, repair issue, old resource). The tests use anonymized stores from real installations in `tests/fixtures`.
 
 ## Protocol
 
-Based on DiFluid's public protocol description in [DiFluid/difluid-sdk-demo](https://github.com/DiFluid/difluid-sdk-demo/blob/master/docs/protocolMicrobalance.md) (MIT).
-Some behaviour (e.g. timer state `15`, "timer ready") was observed on the device and is not in the documentation.
+This integration uses the public protocol description of DiFluid in [DiFluid/difluid-sdk-demo](https://github.com/DiFluid/difluid-sdk-demo/blob/master/docs/protocolMicrobalance.md) (MIT). Some behavior is not in the documentation. It was found on the device, for example timer state `15` ("timer ready").
 
 ## License
 

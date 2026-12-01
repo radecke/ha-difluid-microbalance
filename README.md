@@ -17,7 +17,7 @@ Tested with model `DFT-S101`, firmware `V320` and `V326`.
 
 > This project is not affiliated with DiFluid. DiFluid does not endorse this project.
 
-**The brew features moved.** Up to 1.0.0b9, DiFluid Microbalance contained these features: brew recording and history, the brew card, auto-stop, pump profiles and pump throttle, beans, recipes and the profile editor. These features are now in **[Coffee Assistant](https://github.com/radecke/ha-coffee-assistant)**. They use all data of this scale. With any other scale, they use the entities of that scale. If you used DiFluid 0.7.0 or 1.0.0b, read the [upgrade guide](docs/upgrading.md). You can import your brews, learning data, beans and recipes.
+**The brew features moved.** Up to 1.0.0b9, DiFluid Microbalance contained these features: brew recording and history, the brew card, auto-stop, pump profiles and pump throttle, beans, recipes and the profile editor. These features are now in **[Coffee Assistant](https://github.com/radecke/ha-coffee-assistant)**. They use all data of this scale. With any other scale, they use the entities of that scale. If you used DiFluid 0.7.0 or 1.0.0b, read the [upgrade guide](docs/upgrading.md). You can import your brews, learned stop model, beans and recipes.
 
 ## Contents
 
@@ -73,15 +73,15 @@ The examples use a scale with the name "Microbalance", for example `sensor.micro
 
 | Group | Entities |
 |---|---|
-| Scale | **Weight** (g. The integration converts ounce values to grams.) · **Flow rate** (g/s) · **Timer** (brew timer. It counts in seconds on the device. The DiFluid documentation does not give the unit.) · **Battery** (%. Attributes `charging` and `device_state`.) · **Device state** (for example idle, timing, paused) · **Connected** (binary sensor for the BLE connection. It is always available.) |
-| Scale controls | **Tare**, **Start / Stop / Reset timer** (buttons) · **Auto timer start** and **Auto timer stop** (switches for the settings "auto detect timing" and "auto stop timing" of the scale) · **Weight unit** (select: gram, ounce or gering. "gering" is the name of the third unit in the DiFluid protocol. The protocol gives no conversion to grams. Thus the weight shows no value in this mode.) |
+| Scale | **Weight** (g. The integration converts ounce values to grams.) · **Flow rate** (g/s) · **Timer** (brew timer. It counts in seconds on the device. The DiFluid documentation does not give the unit.) · **Battery** (%. Attributes `charging` and `device_state`.) · **Device state** (for example Idle, Timing, Timer paused) · **Connected** (binary sensor for the BLE connection. It is always available.) |
+| Scale controls | **Tare**, **Start / Stop / Reset timer** (buttons) · **Auto timer start** and **Auto timer stop** (switches for the settings "auto detect timing" and "auto stop timing" of the scale) · **Weight unit** (select: Gram, Ounce or Gering. "Gering" is the name of the third unit in the DiFluid protocol. The protocol gives no conversion to grams. Thus the weight shows no value in this mode.) |
 | Scale buttons | **Key press** (event entity for the buttons *on the scale*: `power_click`, `timer_click`, `power_double`, `timer_double`, `power_long`, `timer_long`, `timer_press`) |
 
 ## Use with Coffee Assistant
 
 1. Install [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant).
 2. Add a **coffee station**.
-3. Select this scale as the *Scale integration* of the station.
+3. For **Scale**, select *Scale integration*. Then select this scale.
 
 The station then gets each weight frame, the timer and the state of the scale. The station can tare the scale (the **Tare** button of the station) and stop the timer of the scale. DiFluid and Coffee Assistant do not import each other. If Coffee Assistant is not installed, DiFluid operates without changes.
 
@@ -92,7 +92,7 @@ The [scale interface documentation](https://github.com/radecke/ha-coffee-assista
 With 1.0.0, the brew features left this integration. At the first start, the integration does these steps:
 
 - It removes the brew entities from the entity registry. The entities of the scale stay.
-- It keeps your stored brews, learning data, beans, recipes and options without changes until Coffee Assistant imports them. A repair issue tells you this.
+- It keeps your stored brews, learned stop model, beans, recipes and options without changes until Coffee Assistant imports them. A repair issue tells you this.
 - It removes the old resource of the brew card (`/difluid_scale/…`) from your dashboards.
 
 Then do these steps:
@@ -109,7 +109,7 @@ The [upgrade guide](docs/upgrading.md) lists all changes: entity IDs, services, 
 - The scale does not accept settings when its timer runs.
 - The scale sends no weight when its timer is paused. The weight updates start again when the timer runs again or after a reset of the timer.
 - If the scale uses **ounces**, the integration reads the flow as g/s, the same as in grams. Not tested with a recording.
-- The unit "gering" has no conversion to grams. The weight shows no value, and Coffee Assistant gets frames without a usable weight.
+- The unit "Gering" has no conversion to grams. The weight shows no value, and Coffee Assistant gets frames without a usable weight.
 - The integration uses only the cleartext channel. The encrypted channel must have a server-side activation by DiFluid. The integration does not support the encrypted channel.
 
 ## Troubleshooting

@@ -47,3 +47,23 @@ jobs:
           python -m pip install -c "$constraints" "pytest-homeassistant[bluetooth]==2026.11.3"
       - name: pytest
         run: python -m pytest -q -p no:cacheprovider -p no:respx
+
+  # Strict typing: mypy --strict (configuration in mypy.ini) against the
+  # current release. mypy is a development tool, not a dependency of the
+  # integration; its version is pinned here.
+  mypy-2026-11-3:
+    runs-on: "ubuntu-latest"
+    steps:
+      - uses: "actions/checkout@v4"
+      - uses: "actions/setup-python@v5"
+        with:
+          python-version: "3.14"
+      - name: Install type-check environment
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pytest-homeassistant==2026.11.3"
+          constraints="$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
+          python -m pip install -c "$constraints" "pytest-homeassistant[bluetooth]==2026.11.3"
+          python -m pip install "mypy==2.4.1"
+      - name: mypy --strict
+        run: python -m mypy custom_components/difluid_scale

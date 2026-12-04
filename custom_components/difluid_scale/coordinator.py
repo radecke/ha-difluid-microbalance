@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 import logging
 import time
+from typing import Any
 
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
@@ -373,27 +374,29 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
 
             self._client = client
             self._buffer.clear()
+            # Typed so the lambdas below are typed calls (mypy --strict).
+            setup_steps: tuple[tuple[float, Callable[[], Awaitable[Any]]], ...] = (
+                (
+                    SETUP_DELAY,
+                    lambda: client.start_notify(
+                        CHAR_UUID, self._on_notification
+                    ),
+                ),
+                (
+                    SETUP_COMMAND_GAP,
+                    lambda: client.write_gatt_char(
+                        CHAR_UUID, CMD_GET_STATUS, response=True
+                    ),
+                ),
+                (
+                    SETUP_COMMAND_GAP,
+                    lambda: client.write_gatt_char(
+                        CHAR_UUID, CMD_AUTO_SEND_ON, response=True
+                    ),
+                ),
+            )
             try:
-                for pause, step in (
-                    (
-                        SETUP_DELAY,
-                        lambda: client.start_notify(
-                            CHAR_UUID, self._on_notification
-                        ),
-                    ),
-                    (
-                        SETUP_COMMAND_GAP,
-                        lambda: client.write_gatt_char(
-                            CHAR_UUID, CMD_GET_STATUS, response=True
-                        ),
-                    ),
-                    (
-                        SETUP_COMMAND_GAP,
-                        lambda: client.write_gatt_char(
-                            CHAR_UUID, CMD_AUTO_SEND_ON, response=True
-                        ),
-                    ),
-                ):
+                for pause, step in setup_steps:
                     await asyncio.sleep(pause)
                     if self._unloading:
                         if self._client is client:
@@ -487,7 +490,8 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         if not devices:
             return
         device = devices[0]
-        changes: dict[str, str] = {}
+        # Any: async_update_device takes differently typed keyword arguments.
+        changes: dict[str, Any] = {}
         if (fw := self.device_info.get(INFO_FIRMWARE)) and device.sw_version != fw:
             changes["sw_version"] = fw
         if (sn := self.device_info.get(INFO_SERIAL)) and device.serial_number != sn:

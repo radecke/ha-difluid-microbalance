@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import voluptuous as vol
 
@@ -22,6 +22,18 @@ def _is_supported(info: BluetoothServiceInfoBleak) -> bool:
     return SERVICE_UUID in info.service_uuids or (info.name or "").startswith(
         LOCAL_NAME_PREFIX
     )
+
+
+def _form_schema(schema: dict[Any, Any]) -> Any:
+    """Build the data_schema of a form.
+
+    ``vol`` is voluptuous in Home Assistant 2026.5 but probatio in 2026.11,
+    where Home Assistant swaps the ``voluptuous`` module for a compatible
+    shim at start-up (the installed stubs still show voluptuous). The runtime
+    object is the one ``async_show_form`` expects in both versions; only the
+    static type differs, so the result is typed ``Any``.
+    """
+    return cast(Any, vol.Schema(schema))
 
 
 class DifluidConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -88,7 +100,7 @@ class DifluidConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
+            data_schema=_form_schema(
                 {
                     vol.Required(CONF_ADDRESS): vol.In(
                         {
@@ -130,7 +142,7 @@ class DifluidConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="no_devices_found")
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=vol.Schema(
+            data_schema=_form_schema(
                 {
                     vol.Required(
                         CONF_ADDRESS, default=old if old in found else vol.UNDEFINED

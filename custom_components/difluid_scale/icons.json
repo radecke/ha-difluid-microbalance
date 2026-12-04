@@ -1,0 +1,50 @@
+{
+  "entity": {
+    "sensor": {
+      "flow_rate": {
+        "default": "mdi:waterfall"
+      },
+      "timer": {
+        "default": "mdi:timer-outline"
+      },
+      "device_state": {
+        "default": "mdi:state-machine"
+      }
+    },
+    "button": {
+      "tare": {
+        "default": "mdi:scale-balance"
+      },
+      "timer_start": {
+        "default": "mdi:play-circle-outline"
+      },
+      "timer_stop": {
+        "default": "mdi:stop-circle-outline"
+      },
+      "timer_reset": {
+        "default": "mdi:restart"
+      }
+    },
+    "select": {
+      "weight_unit": {
+        "default": "mdi:scale"
+      }
+    },
+    "switch": {
+      "auto_detect_timing": {
+        "default": "mdi:timer-play-outline",
+        "state": {
+          "on": "mdi:timer-play",
+          "off": "mdi:timer-play-outline"
+        }
+      },
+      "auto_stop_timing": {
+        "default": "mdi:timer-stop-outline",
+        "state": {
+          "on": "mdi:timer-stop",
+          "off": "mdi:timer-stop-outline"
+        }
+      }
+    }
+  }
+}

@@ -25,6 +25,8 @@ Tested with model `DFT-S101`, firmware `V320` and `V326`.
 - [Installation](#installation)
 - [Setup](#setup)
 - [Entities](#entities)
+- [How the data updates](#how-the-data-updates)
+- [Automation examples](#automation-examples)
 - [Use with Coffee Assistant](#use-with-coffee-assistant)
 - [Upgrade from 0.7.0 or 1.0.0b](#upgrade-from-070-or-100b)
 - [Removal](#removal)
@@ -78,6 +80,64 @@ The examples use a scale with the name "Microbalance", for example `sensor.micro
 | Scale controls | **Tare**, **Start / Stop / Reset timer** (buttons) · **Auto timer start** and **Auto timer stop** (switches for the settings "auto detect timing" and "auto stop timing" of the scale) · **Weight unit** (select: Gram, Ounce or Gering. "Gering" is the name of the third unit in the DiFluid protocol. The protocol gives no conversion to grams. Thus the weight shows no value in this mode.) |
 | Scale buttons | **Key press** (event entity for the buttons *on the scale*: `power_click`, `timer_click`, `power_double`, `timer_double`, `power_long`, `timer_long`, `timer_press`) |
 
+## How the data updates
+
+The integration does not poll the scale for weight data. The scale pushes them (Bluetooth notifications).
+
+1. The integration connects when the scale advertises. If the scale is off, the integration waits. If a connection attempt fails while the scale is still in range, the integration tries again up to three times.
+2. After the connection, the integration asks the scale for its status and switches on the automatic data sending of the scale. Then the scale sends each weight frame by itself. The weight, flow rate, timer and device state update with each frame.
+3. The integration reads the settings of the scale (auto timer start, auto timer stop, weight unit) once after each connection. The integration also reads the firmware version then. It reads the serial number and the model only once.
+4. While the scale is connected, the integration asks for the status every 5 minutes. The status contains the battery level and the charging state. The status also updates when the scale reports a change.
+5. When the scale disconnects or switches off, the entities become unavailable. The **Connected** binary sensor stays available and shows `off`. The integration connects again when the scale advertises again.
+
+Home Assistant sends no commands for weight data. The integration sends a command only when you use a button, a switch or the select, or when Coffee Assistant uses the scale interface.
+
+## Automation examples
+
+The examples use the entity IDs of a scale with the name "Microbalance". Replace them with the entity IDs of your scale.
+
+### Tare the scale with a double click on the timer key
+
+The **Key press** event entity reports the buttons on the scale. This automation presses the **Tare** button when you double-click the timer key.
+
+```yaml
+alias: Scale - tare on timer double click
+description: Press the Tare button when the timer key is double-clicked.
+mode: single
+triggers:
+  - trigger: state
+    entity_id: event.microbalance_key_press
+    not_from:
+      - unavailable
+      - unknown
+conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.attributes.event_type == 'timer_double' }}"
+actions:
+  - action: button.press
+    target:
+      entity_id: button.microbalance_tare
+```
+
+### Warn when the battery is low
+
+This automation sends a notification when the battery level goes below 15 %. Replace `notify.notify` with your notification service.
+
+```yaml
+alias: Scale - low battery
+description: Send a notification when the scale battery is below 15 %.
+mode: single
+triggers:
+  - trigger: numeric_state
+    entity_id: sensor.microbalance_battery
+    below: 15
+actions:
+  - action: notify.notify
+    data:
+      title: Scale battery low
+      message: "The battery of the scale is at {{ states('sensor.microbalance_battery') }} %."
+```
+
 ## Use with Coffee Assistant
 
 1. Install [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant).
@@ -123,6 +183,8 @@ Coffee Assistant cannot use this scale any more.
 
 ## Limitations
 
+- The integration sets itself up when the scale is off. Until the first connection, the entities of the scale are not available. Start the scale to connect.
+- The integration writes connection loss and connection return only to the debug log. The scale is often switched off on purpose, so these changes are normal. Use the **Connected** binary sensor to see the connection state.
 - The scale accepts only **one** BLE connection. When Home Assistant is connected, the DiFluid app cannot connect. To use the app, disable the integration for that time.
 - The Bluetooth command for power-off does not operate correctly. The scale acknowledges the documented command, but the scale stays on.
 - The scale does not accept settings when its timer runs.

@@ -500,7 +500,7 @@ async def test_no_card_resource_registered_and_no_http_dependency(
         (Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN
          / "manifest.json").read_text()
     )
-    assert manifest["version"] == "1.0.0"
+    assert manifest["version"] == "1.0.1b1"
     assert manifest["dependencies"] == ["bluetooth_adapters"]
     assert manifest["requirements"] == []
     assert not (Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN

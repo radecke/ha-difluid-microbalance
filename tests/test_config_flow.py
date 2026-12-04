@@ -25,7 +25,6 @@ from homeassistant.helpers import entity_registry as er  # noqa: E402
 from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
 from test_integration import _setup  # noqa: E402
 
-from custom_components.difluid_scale.config_flow import DifluidConfigFlow  # noqa: E402
 from custom_components.difluid_scale.const import (  # noqa: E402
     DOMAIN,
     LOCAL_NAME_PREFIX,
@@ -93,14 +92,9 @@ def _choices(result) -> dict:
 async def test_bluetooth_discovery_confirm_creates_entry(
     hass: HomeAssistant, mock_setup_entry: AsyncMock
 ) -> None:
-    # ``_set_confirm_only`` is a no-op from HA 2026.11 on: spy on the call.
-    with patch.object(
-        DifluidConfigFlow, "_set_confirm_only", autospec=True
-    ) as confirm_only:
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": SOURCE_BLUETOOTH}, data=_scale(OTHER, "Scale A")
-        )
-    confirm_only.assert_called_once()
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_BLUETOOTH}, data=_scale(OTHER, "Scale A")
+    )
     progress = hass.config_entries.flow.async_progress()
     assert len(progress) == 1
     assert progress[0]["context"]["title_placeholders"] == {"name": "Scale A"}
@@ -289,6 +283,23 @@ async def test_reconfigure_form_offers_free_scales_and_defaults_to_old_address(
     assert key.default() == ADDR
 
 
+async def test_reconfigure_keeps_ignored_scale_selectable_and_scans_connectable(
+    hass: HomeAssistant, entry
+) -> None:
+    MockConfigEntry(
+        domain=DOMAIN,
+        data={},
+        title="Ignored",
+        unique_id=THIRD,
+        source=SOURCE_IGNORE,
+    ).add_to_hass(hass)
+    with patch(DISCOVERY, return_value=[_scale(THIRD, "Free")]) as discovery:
+        result = await entry.start_reconfigure_flow(hass)
+    assert result["type"] is FlowResultType.FORM
+    assert _choices(result) == {THIRD: f"Free ({THIRD})"}
+    discovery.assert_called_with(hass, connectable=True)
+
+
 async def test_reconfigure_form_has_no_default_when_old_scale_is_out_of_range(
     hass: HomeAssistant, entry
 ) -> None:
@@ -367,3 +378,8 @@ async def test_reconfigure_move_skips_devices_without_the_old_identifier(
     assert dev_reg.async_get(stray.id).connections == {
         (dr.CONNECTION_BLUETOOTH, "stray")
     }
+    assert entry.data["address"] == OTHER
+    assert entry.unique_id == OTHER
+    # The entry reloads once to pick up the new address.
+    assert len(mock_setup_entry.mock_calls) == 1
+    assert mock_setup_entry.mock_calls[0].args[1] is entry

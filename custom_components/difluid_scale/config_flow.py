@@ -59,7 +59,6 @@ class DifluidConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_create_entry(
                 title=name, data={CONF_ADDRESS: self._discovery_info.address}
             )
-        self._set_confirm_only()
         return self.async_show_form(
             step_id="bluetooth_confirm", description_placeholders={"name": name}
         )

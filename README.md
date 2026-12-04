@@ -108,6 +108,7 @@ The [upgrade guide](docs/upgrading.md) lists all changes: entity IDs, services, 
 1. Go to **Settings** > **Devices & services** > **DiFluid Microbalance**.
 2. Select the menu (three dots) of the scale, then **Delete**.
 3. If you installed the integration with HACS, remove the repository in HACS. Then restart Home Assistant.
+4. If you installed the integration manually, delete the folder `custom_components/difluid_scale`. Then restart Home Assistant.
 
 When you delete the scale, the integration does these steps:
 
@@ -116,7 +117,9 @@ When you delete the scale, the integration does these steps:
 - It deletes the old stores of the brew features: brews, learned stop model, beans and recipes.
 - It deletes the import marker that Coffee Assistant wrote after the import.
 
-Coffee Assistant cannot use this scale any more as a scale interface.
+> **Warning:** The integration deletes the old stores also when Coffee Assistant did not import them. Then the data is lost. Import the data into Coffee Assistant before you delete the scale.
+
+Coffee Assistant cannot use this scale any more.
 
 ## Limitations
 

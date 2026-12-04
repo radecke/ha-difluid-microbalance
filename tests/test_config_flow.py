@@ -3,8 +3,9 @@ selection lists, registry move)."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import voluptuous as vol
@@ -12,13 +13,19 @@ import voluptuous as vol
 pytest.importorskip("pytest_homeassistant_custom_component")
 
 from conftest import ADDR  # noqa: E402
-from homeassistant.config_entries import SOURCE_BLUETOOTH, SOURCE_USER  # noqa: E402
+from homeassistant.config_entries import (  # noqa: E402
+    SOURCE_BLUETOOTH,
+    SOURCE_IGNORE,
+    SOURCE_USER,
+)
 from homeassistant.core import HomeAssistant  # noqa: E402
+from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
 from homeassistant.helpers import device_registry as dr  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
 from test_integration import _setup  # noqa: E402
 
+from custom_components.difluid_scale.config_flow import DifluidConfigFlow  # noqa: E402
 from custom_components.difluid_scale.const import (  # noqa: E402
     DOMAIN,
     LOCAL_NAME_PREFIX,
@@ -36,6 +43,24 @@ def _bluetooth_loaded(hass: HomeAssistant) -> None:
     """The flow depends on ``bluetooth``; the tests patch the scanner list."""
     hass.config.components.add("bluetooth_adapters")
     hass.config.components.add("bluetooth")
+
+
+@pytest.fixture
+async def mock_setup_entry(hass: HomeAssistant) -> AsyncGenerator[AsyncMock]:
+    """The flow tests do not set the entry up (no Bluetooth manager here);
+    unload is patched too, as setup stores no runtime data."""
+    with (
+        patch(
+            "custom_components.difluid_scale.async_setup_entry", return_value=True
+        ) as mock,
+        patch(
+            "custom_components.difluid_scale.async_unload_entry", return_value=True
+        ),
+    ):
+        yield mock
+        # Unload inside the patch: the teardown of ``hass`` unloads the rest.
+        for config_entry in hass.config_entries.async_entries(DOMAIN):
+            await hass.config_entries.async_unload(config_entry.entry_id)
 
 
 def _info(address: str, name: str | None, uuids: list[str] | None = None):
@@ -65,21 +90,33 @@ def _choices(result) -> dict:
 # ------------------------------------------------------------- Bluetooth
 
 
-async def test_bluetooth_discovery_confirm_creates_entry(hass: HomeAssistant) -> None:
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_BLUETOOTH}, data=_scale(OTHER, "Scale A")
-    )
-    assert result["type"] == "form" and result["step_id"] == "bluetooth_confirm"
+async def test_bluetooth_discovery_confirm_creates_entry(
+    hass: HomeAssistant, mock_setup_entry: AsyncMock
+) -> None:
+    # ``_set_confirm_only`` is a no-op from HA 2026.11 on: spy on the call.
+    with patch.object(
+        DifluidConfigFlow, "_set_confirm_only", autospec=True
+    ) as confirm_only:
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_BLUETOOTH}, data=_scale(OTHER, "Scale A")
+        )
+    confirm_only.assert_called_once()
+    progress = hass.config_entries.flow.async_progress()
+    assert len(progress) == 1
+    assert progress[0]["context"]["title_placeholders"] == {"name": "Scale A"}
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "bluetooth_confirm"
     assert result["description_placeholders"] == {"name": "Scale A"}
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
-    assert result["type"] == "create_entry"
+    assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Scale A"
     assert result["data"] == {"address": OTHER}
     assert result["result"].unique_id == OTHER
+    assert len(mock_setup_entry.mock_calls) == 1
 
 
 async def test_bluetooth_discovery_without_name_uses_address_as_title(
-    hass: HomeAssistant,
+    hass: HomeAssistant, mock_setup_entry: AsyncMock
 ) -> None:
     result = await hass.config_entries.flow.async_init(
         DOMAIN,
@@ -87,7 +124,9 @@ async def test_bluetooth_discovery_without_name_uses_address_as_title(
         data=_info(OTHER, None, [SERVICE_UUID]),
     )
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
-    assert result["title"] == OTHER and result["data"] == {"address": OTHER}
+    assert result["title"] == OTHER
+    assert result["data"] == {"address": OTHER}
+    assert len(mock_setup_entry.mock_calls) == 1
 
 
 async def test_bluetooth_discovery_recognises_scale_by_name_only(
@@ -98,7 +137,8 @@ async def test_bluetooth_discovery_recognises_scale_by_name_only(
         context={"source": SOURCE_BLUETOOTH},
         data=_info(OTHER, f"{LOCAL_NAME_PREFIX} 7"),
     )
-    assert result["type"] == "form" and result["step_id"] == "bluetooth_confirm"
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "bluetooth_confirm"
 
 
 async def test_bluetooth_discovery_of_configured_address_aborts(
@@ -110,7 +150,8 @@ async def test_bluetooth_discovery_of_configured_address_aborts(
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": SOURCE_BLUETOOTH}, data=_scale(address)
         )
-        assert result["type"] == "abort" and result["reason"] == "already_configured"
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "already_configured"
 
 
 async def test_bluetooth_discovery_of_unsupported_device_aborts(
@@ -120,14 +161,15 @@ async def test_bluetooth_discovery_of_unsupported_device_aborts(
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": SOURCE_BLUETOOTH}, data=info
         )
-        assert result["type"] == "abort" and result["reason"] == "not_supported"
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "not_supported"
 
 
 # ------------------------------------------------------------------ user
 
 
 async def test_user_step_lists_free_scales_and_creates_entry(
-    hass: HomeAssistant,
+    hass: HomeAssistant, mock_setup_entry: AsyncMock
 ) -> None:
     _other_entry(hass, ADDR)
     found = [
@@ -141,7 +183,8 @@ async def test_user_step_lists_free_scales_and_creates_entry(
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": SOURCE_USER}
         )
-        assert result["type"] == "form" and result["step_id"] == "user"
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "user"
         assert _choices(result) == {
             OTHER: f"Scale B ({OTHER})",
             THIRD: f"{THIRD} ({THIRD})",
@@ -149,20 +192,45 @@ async def test_user_step_lists_free_scales_and_creates_entry(
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {"address": OTHER}
         )
-    assert result["type"] == "create_entry"
+    assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Scale B"
     assert result["data"] == {"address": OTHER}
     assert result["result"].unique_id == OTHER
+    # The new entry and the configured one (loaded with the integration).
+    assert len(mock_setup_entry.mock_calls) == 2
+    assert {c.args[1].unique_id for c in mock_setup_entry.mock_calls} == {ADDR, OTHER}
+
+
+async def test_user_step_keeps_ignored_scale_selectable(
+    hass: HomeAssistant, mock_setup_entry: AsyncMock
+) -> None:
+    ignored = MockConfigEntry(
+        domain=DOMAIN,
+        data={},
+        title="Ignored",
+        unique_id=OTHER,
+        source=SOURCE_IGNORE,
+    )
+    ignored.add_to_hass(hass)
+    with patch(DISCOVERY, return_value=[_scale(OTHER, "Scale B")]) as discovery:
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert _choices(result) == {OTHER: f"Scale B ({OTHER})"}
+    discovery.assert_called_with(hass, connectable=True)
 
 
 async def test_user_step_without_scale_aborts(hass: HomeAssistant) -> None:
     _other_entry(hass, ADDR)
     # Only a configured scale and a foreign device are in range.
-    with patch(DISCOVERY, return_value=[_scale(ADDR), _foreign()]):
+    with patch(DISCOVERY, return_value=[_scale(ADDR), _foreign()]) as discovery:
         result = await hass.config_entries.flow.async_init(
             DOMAIN, context={"source": SOURCE_USER}
         )
-    assert result["type"] == "abort" and result["reason"] == "no_devices_found"
+    discovery.assert_called_with(hass, connectable=True)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "no_devices_found"
 
 
 async def test_user_step_aborts_when_address_was_configured_meanwhile(
@@ -177,7 +245,8 @@ async def test_user_step_aborts_when_address_was_configured_meanwhile(
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {"address": OTHER}
         )
-    assert result["type"] == "abort" and result["reason"] == "already_configured"
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
 
 
 # ------------------------------------------------------------- reconfigure
@@ -191,8 +260,10 @@ async def test_reconfigure_without_scale_aborts(
     # device: no other free scale.
     with patch(DISCOVERY, return_value=[_scale(OTHER), _foreign()]):
         result = await entry.start_reconfigure_flow(hass)
-    assert result["type"] == "abort" and result["reason"] == "no_devices_found"
-    assert other.data["address"] == OTHER and entry.data["address"] == ADDR
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "no_devices_found"
+    assert other.data["address"] == OTHER
+    assert entry.data["address"] == ADDR
 
 
 async def test_reconfigure_form_offers_free_scales_and_defaults_to_old_address(
@@ -208,7 +279,8 @@ async def test_reconfigure_form_offers_free_scales_and_defaults_to_old_address(
     ]
     with patch(DISCOVERY, return_value=found):
         result = await entry.start_reconfigure_flow(hass)
-    assert result["type"] == "form" and result["step_id"] == "reconfigure"
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
     assert _choices(result) == {
         ADDR: f"Own scale ({ADDR})",
         THIRD: f"Free ({THIRD})",
@@ -222,7 +294,7 @@ async def test_reconfigure_form_has_no_default_when_old_scale_is_out_of_range(
 ) -> None:
     with patch(DISCOVERY, return_value=[_scale(THIRD, "Free")]):
         result = await entry.start_reconfigure_flow(hass)
-    assert result["type"] == "form"
+    assert result["type"] is FlowResultType.FORM
     assert list(_choices(result)) == [THIRD]
     key = next(iter(result["data_schema"].schema))
     assert key.default is vol.UNDEFINED
@@ -239,8 +311,10 @@ async def test_reconfigure_to_address_of_another_entry_aborts(
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {"address": OTHER}
         )
-    assert result["type"] == "abort" and result["reason"] == "already_configured"
-    assert entry.data["address"] == ADDR and entry.unique_id == ADDR
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data["address"] == ADDR
+    assert entry.unique_id == ADDR
 
 
 async def test_reconfigure_to_same_address_keeps_registries(
@@ -256,22 +330,28 @@ async def test_reconfigure_to_same_address_keeps_registries(
             result["flow_id"], {"address": ADDR}
         )
     await hass.async_block_till_done()
-    assert result["type"] == "abort" and result["reason"] == "reconfigure_successful"
-    assert entry.data["address"] == ADDR and entry.unique_id == ADDR
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data["address"] == ADDR
+    assert entry.unique_id == ADDR
     assert ent_reg.async_get_entity_id("sensor", DOMAIN, f"{ADDR}_weight") == weight
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     assert [d.identifiers for d in devices] == [{(DOMAIN, ADDR)}]
 
 
 async def test_reconfigure_move_skips_devices_without_the_old_identifier(
-    hass: HomeAssistant, entry
+    hass: HomeAssistant, entry, mock_setup_entry: AsyncMock
 ) -> None:
     dev_reg = dr.async_get(hass)
     own = dev_reg.async_get_or_create(
-        config_entry_id=entry.entry_id, identifiers={(DOMAIN, ADDR)}
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, ADDR)},
+        connections={(dr.CONNECTION_BLUETOOTH, ADDR)},
     )
     stray = dev_reg.async_get_or_create(
-        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "stray")}
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "stray")},
+        connections={(dr.CONNECTION_BLUETOOTH, "stray")},
     )
     with patch(DISCOVERY, return_value=[_scale(OTHER)]):
         result = await entry.start_reconfigure_flow(hass)
@@ -279,6 +359,11 @@ async def test_reconfigure_move_skips_devices_without_the_old_identifier(
             result["flow_id"], {"address": OTHER}
         )
     await hass.async_block_till_done()
-    assert result["type"] == "abort" and result["reason"] == "reconfigure_successful"
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
     assert dev_reg.async_get(own.id).identifiers == {(DOMAIN, OTHER)}
     assert dev_reg.async_get(stray.id).identifiers == {(DOMAIN, "stray")}
+    assert dev_reg.async_get(own.id).connections == {(dr.CONNECTION_BLUETOOTH, OTHER)}
+    assert dev_reg.async_get(stray.id).connections == {
+        (dr.CONNECTION_BLUETOOTH, "stray")
+    }

@@ -522,3 +522,48 @@ async def test_hub_is_the_vendored_copy_with_error_isolation() -> None:
     assert len(hub) == 2
     hub.clear()
     assert len(hub) == 0
+
+
+# ------------------------------------------------------- hub, unregistration
+
+
+async def test_hub_skips_listeners_without_the_callback_and_unsubscribe_is_idempotent() -> None:
+    """A consumer implements only the callbacks it needs; unsubscribing twice,
+    or after the hub was cleared, is harmless."""
+    hub = ProviderEventHub()
+
+    class OnlyConnection:
+        def __init__(self) -> None:
+            self.seen: list[bool] = []
+
+        def on_connection(self, connected: bool) -> None:
+            self.seen.append(connected)
+
+    partial, full = OnlyConnection(), Recorder()
+    remove_partial = hub.add_listener(partial)
+    remove_full = hub.add_listener(full)
+    hub.emit_sample(1.0, 0.5, 3, 10.0, 20.0)  # partial has no on_sample
+    hub.emit_timer_state(True, False)
+    hub.emit_connection(True)
+    assert full.samples == [(1.0, 0.5, 3, 10.0, 20.0)]
+    assert full.timer_states == [(True, False)]
+    assert partial.seen == [True] and full.connections == [True]
+    remove_partial()
+    remove_partial()
+    assert len(hub) == 1
+    hub.clear()
+    remove_full()  # already gone: no error
+    assert len(hub) == 0
+
+
+async def test_unregistering_an_unknown_device_sends_nothing(hass: HomeAssistant) -> None:
+    from custom_components.difluid_scale.provider import async_unregister_provider
+
+    signals: list[str] = []
+    unsub = async_dispatcher_connect(hass, SIGNAL_ANY_UNREGISTERED, signals.append)
+    async_unregister_provider(hass, "no-such-device")
+    hass.data[DATA_PROVIDERS] = {}
+    async_unregister_provider(hass, "no-such-device")
+    await hass.async_block_till_done()
+    unsub()
+    assert signals == [] and hass.data[DATA_PROVIDERS] == {}

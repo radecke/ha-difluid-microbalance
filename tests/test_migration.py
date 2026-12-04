@@ -575,3 +575,132 @@ async def test_repair_name_and_diagnostics_title_without_address(
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert diag["entry"]["title"] == "**REDACTED**"
     assert ADDR not in json.dumps(diag)
+
+
+# ----------------------------------------------- stores, registry, resources
+
+
+async def test_downgrade_is_refused_without_touching_the_entry(hass: HomeAssistant) -> None:
+    """Called directly: Home Assistant 2026.11 refuses a newer major version
+    before the migration runs, 2026.5 does not."""
+    from custom_components.difluid_scale import async_migrate_entry
+
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={"address": ADDR}, title="Microbalance",
+        unique_id=ADDR, version=2, minor_version=0,
+    )
+    entry.add_to_hass(hass)
+    assert await async_migrate_entry(hass, entry) is False
+    assert (entry.version, entry.minor_version) == (2, 0)
+
+
+@pytest.mark.parametrize(
+    ("major", "minor"),
+    [(1, 6), (2, 1)],  # another layout of the same major; a newer major version
+)
+async def test_store_of_another_layout_counts_as_present_and_stays_untouched(
+    hass: HomeAssistant, hass_storage: dict[str, Any], major: int, minor: int
+) -> None:
+    from custom_components.difluid_scale.legacy import async_has_legacy_data
+
+    entry = _entry()
+    entry.add_to_hass(hass)
+    key = KEYS["stop"].format(entry.entry_id)
+    stored = {"version": major, "minor_version": minor, "key": key, "data": {"samples": [1, 2]}}
+    hass_storage[key] = copy.deepcopy(stored)
+    assert await async_has_legacy_data(hass, entry) is True
+    assert hass_storage[key] == stored  # not migrated, not saved again
+
+
+async def test_unreadable_store_counts_as_present_and_is_logged(
+    hass: HomeAssistant, caplog
+) -> None:
+    from custom_components.difluid_scale.legacy import (
+        async_has_legacy_data,
+        async_import_done,
+    )
+
+    entry = _entry()
+    entry.add_to_hass(hass)
+    with (
+        patch(
+            "custom_components.difluid_scale.legacy._ReadOnlyStore.async_load",
+            side_effect=OSError("disk"),
+        ),
+        caplog.at_level(logging.DEBUG),
+    ):
+        assert await async_has_legacy_data(hass, entry) is True
+        assert await async_import_done(hass, entry) is False  # no marker proven
+    assert "could not be read, treated as present" in caplog.text
+
+
+async def test_only_brew_entities_of_this_entry_and_integration_are_removed(
+    hass: HomeAssistant,
+) -> None:
+    from custom_components.difluid_scale.legacy import async_remove_assistant_entities
+
+    entry = _entry()
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+
+    def _add(platform: str, unique_id: str, name: str) -> str:
+        return registry.async_get_or_create(
+            "sensor", platform, unique_id, suggested_object_id=name, config_entry=entry
+        ).entity_id
+
+    brew = _add(DOMAIN, f"{ADDR}_last_dose", "brew")
+    weight = _add(DOMAIN, f"{ADDR}_weight", "weight")  # a scale entity
+    foreign_prefix = _add(DOMAIN, "11:22:33:44:55:66_last_dose", "other_scale")
+    foreign_platform = _add("other_integration", f"{ADDR}_last_dose", "other_platform")
+    assert async_remove_assistant_entities(hass, entry) == 1
+    assert registry.async_get(brew) is None
+    for kept in (weight, foreign_prefix, foreign_platform):
+        assert registry.async_get(kept) is not None
+
+
+class _Resources:
+    """Lovelace resources of the older layout (a dict in ``hass.data``)."""
+
+    def __init__(self, items: list[dict[str, str]], loaded: bool) -> None:
+        self.items = items
+        self.loaded = loaded
+        self.load_calls = 0
+
+    async def async_load(self) -> None:
+        self.load_calls += 1
+
+    def async_items(self) -> list[dict[str, str]]:
+        return self.items
+
+    async def async_delete_item(self, item_id: str) -> None:
+        self.items = [i for i in self.items if i["id"] != item_id]
+
+
+@pytest.mark.parametrize("loaded", [True, False])
+async def test_old_resource_is_removed_from_the_dict_layout_of_older_homeassistant(
+    hass: HomeAssistant, loaded: bool
+) -> None:
+    resources = _Resources(
+        [{"id": "a", "url": OLD_URL}, {"id": "b", "url": "/hacsfiles/other.js"}], loaded
+    )
+    hass.data["lovelace"] = {"mode": "storage", "resources": resources}
+    await async_remove_legacy_resource(hass)
+    assert [i["id"] for i in resources.items] == ["b"]
+    assert resources.load_calls == (0 if loaded else 1)  # loaded on demand only
+
+
+@pytest.mark.parametrize(
+    "lovelace_data",
+    [
+        {"mode": "yaml", "resources": _Resources([{"id": "a", "url": OLD_URL}], True)},
+        {"mode": "storage", "resources": None},
+    ],
+)
+async def test_dict_layout_in_yaml_mode_or_without_resources_is_left_alone(
+    hass: HomeAssistant, lovelace_data: dict[str, Any]
+) -> None:
+    hass.data["lovelace"] = lovelace_data
+    await async_remove_legacy_resource(hass)
+    resources = lovelace_data["resources"]
+    if resources is not None:
+        assert [i["id"] for i in resources.items] == ["a"]

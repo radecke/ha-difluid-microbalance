@@ -68,6 +68,16 @@ SERIAL_FRAMES = (
 )
 SERIAL = "68B6B32417B0000"
 
+
+class _Recorder:
+    """A provider listener that records every call it gets."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+
+    def on_connection(self, connected: bool) -> None:
+        self.calls.append(("on_connection", connected))
+
 # ------------------------------------------------------------ advertisements
 
 
@@ -345,6 +355,10 @@ async def test_disconnect_during_setup_leaves_no_connection(
     coord = entry.runtime_data
     client = ConnectClient()
     after = AsyncMock()
+    listener = _Recorder()
+    coord.provider.add_listener(listener)
+    listeners_called: list[int] = []
+    coord.async_add_listener(lambda: listeners_called.append(1))
 
     async def _boom(*_args, **_kwargs) -> None:
         raise error
@@ -370,30 +384,41 @@ async def test_disconnect_during_setup_leaves_no_connection(
     after.assert_not_called()
     assert f"setup after connect failed: {error}" in caplog.text
     assert _state(hass, "binary_sensor.microbalance_connected") == "off"
-    assert not coord.provider.hub.__len__()  # nobody was told about a connection
+    assert listener.calls == []  # nobody was told about a connection
+    assert listeners_called  # the entities were told about the failure
 
 
-@pytest.mark.parametrize("when", ["before_subscribe", "after_subscribe"])
-async def test_unload_flag_during_setup_releases_the_client(
+class _ShutdownOnWrite(ConnectClient):
+    """Unloads the coordinator while its ``index``-th write is under way."""
+
+    def __init__(self, coord: coord_mod.DifluidCoordinator, index: int) -> None:
+        super().__init__()
+        self.coord = coord
+        self.index = index
+
+    async def write_gatt_char(self, char: str, data: bytes, response: bool) -> None:
+        await super().write_gatt_char(char, data, response)
+        if len(self.written) == self.index:
+            await self.coord.async_shutdown()
+
+
+@pytest.mark.parametrize("when", ["before_subscribe", "first_write", "last_write"])
+async def test_unload_during_the_setup_steps_releases_the_client_and_starts_nothing(
     hass: HomeAssistant, entry, no_ble, lovelace, clock, when
 ) -> None:
-    """Defensive path: the instance is flagged as unloading while its client is
-    attached (``async_shutdown`` normally detaches it first). It must still
-    release the client and start nothing."""
+    """Unload in the pause before a step or while the last write is under way:
+    the client is released, no poll starts, nobody hears of a connection and
+    the settings are not read."""
     await _setup(hass, entry)
     coord = entry.runtime_data
-    client = ConnectClient()
-    client.disconnect = AsyncMock()
+    listener = _Recorder()
+    coord.provider.add_listener(listener)
+    client = _ShutdownOnWrite(coord, {"first_write": 1, "last_write": 2}.get(when, 99))
 
     async def _sleep(_seconds: float) -> None:
-        if when == "before_subscribe":
-            coord._unloading = True  # noqa: SLF001
+        if when == "before_subscribe" and not coord.unloading:
+            await coord.async_shutdown()
 
-    async def _flag() -> None:
-        coord._unloading = True  # noqa: SLF001
-
-    if when == "after_subscribe":
-        client.hook = _flag
     with (
         patch.object(coord_mod.bluetooth, "async_ble_device_from_address", return_value=_device()),
         patch.object(coord_mod, "establish_connection", AsyncMock(return_value=client)),
@@ -401,10 +426,12 @@ async def test_unload_flag_during_setup_releases_the_client(
         patch.object(coord_mod.asyncio, "sleep", _sleep),
     ):
         assert await coord._async_connect() is True  # noqa: SLF001
+    assert coord.unloading
+    assert not client.is_connected
     assert coord._client is None and coord._cancel_poll is None  # noqa: SLF001
-    client.disconnect.assert_awaited_once()
     after.assert_not_called()
-    assert client.written == []
+    assert listener.calls == []
+    assert len(client.written) == {"before_subscribe": 0, "first_write": 1, "last_write": 2}[when]
 
 
 @pytest.mark.parametrize("disconnect_fails", [False, True])
@@ -510,17 +537,132 @@ async def test_stale_disconnect_callback_does_not_drop_the_new_connection(
     assert new.is_connected and old.is_connected  # nobody was disconnected
 
 
-async def test_unloading_instance_detaches_its_client_on_a_late_disconnect(
+async def test_disconnect_clears_the_advertisement_history(
     hass: HomeAssistant, entry, no_ble, lovelace, clock
 ) -> None:
-    """Defensive path: bleak reports the disconnect after the instance is
-    flagged as unloading while it still holds the client."""
+    """After a quick power cycle the scale advertises the same data again; HA
+    must not drop it as a duplicate, or the scale never reconnects."""
     await _setup(hass, entry)
     coord = entry.runtime_data
     scale = Scale(coord, clock)
-    coord._unloading = True  # noqa: SLF001
-    coord._async_handle_disconnect(scale.client)  # noqa: SLF001
-    assert coord._client is None  # noqa: SLF001
+    with (
+        patch.object(coord_mod.bluetooth, "async_clear_advertisement_history") as clear,
+        patch.object(
+            coord_mod.DifluidCoordinator,
+            "_clear_advertisement_history",
+            _REAL_CLEAR_HISTORY,
+        ),
+    ):
+        scale.disconnect()
+    clear.assert_called_once_with(hass, coord.address)
+
+
+async def test_failed_setup_tells_the_entities(
+    hass: HomeAssistant, entry, no_ble, lovelace, clock
+) -> None:
+    """The client is attached during setup. When a step fails, the listeners
+    hear of it, so no entity keeps a state that assumed the link."""
+    await _setup(hass, entry)
+    coord = entry.runtime_data
+    updates: list[int] = []
+    coord.async_add_listener(lambda: updates.append(1))
+    client = ConnectClient()
+    client.write_gatt_char = AsyncMock(side_effect=BleakError("gatt 133"))
+    with (
+        patch.object(coord_mod.bluetooth, "async_ble_device_from_address", return_value=_device()),
+        patch.object(coord_mod, "establish_connection", AsyncMock(return_value=client)),
+    ):
+        assert await coord._async_connect() is False  # noqa: SLF001
+    assert updates == [1]
+
+
+def _half_frames() -> tuple[bytes, bytes]:
+    frame = sensor_frame(5.0, 0.0, 0)
+    return frame[:6], frame[6:]
+
+
+async def test_a_half_frame_before_a_disconnect_does_not_join_a_later_packet(
+    hass: HomeAssistant, entry, no_ble, lovelace, clock
+) -> None:
+    await _setup(hass, entry)
+    coord = entry.runtime_data
+    scale = Scale(coord, clock)
+    first, second = _half_frames()
+    coord._on_notification(None, bytearray(first))  # noqa: SLF001
+    scale.disconnect()
+    scale.connect()
+    coord._on_notification(None, bytearray(second))  # noqa: SLF001
+    assert coord.data.sensor is None  # no weight came out of the two halves
+    # The same two halves without a disconnect in between are one frame.
+    coord._on_notification(None, bytearray(first))  # noqa: SLF001
+    coord._on_notification(None, bytearray(second))  # noqa: SLF001
+    assert coord.data.sensor is not None
+
+
+async def test_a_half_frame_from_a_failed_setup_does_not_join_the_next_connection(
+    hass: HomeAssistant, entry, no_ble, lovelace, clock
+) -> None:
+    """A packet arrives, then a setup step fails (no disconnect callback). The
+    next connection starts with an empty buffer."""
+    await _setup(hass, entry)
+    coord = entry.runtime_data
+    first, second = _half_frames()
+    bad = ConnectClient()
+
+    async def _half_then_fail() -> None:
+        coord._on_notification(None, bytearray(first))  # noqa: SLF001
+        raise BleakError("gatt 133")
+
+    bad.hook = _half_then_fail
+    good = ConnectClient()
+    with (
+        patch.object(coord_mod.bluetooth, "async_ble_device_from_address", return_value=_device()),
+        patch.object(
+            coord_mod, "establish_connection", AsyncMock(side_effect=[bad, good])
+        ),
+        patch.object(coord, "_async_after_connect", AsyncMock()),
+    ):
+        assert await coord._async_connect() is False  # noqa: SLF001
+        assert await coord._async_connect() is True  # noqa: SLF001
+    coord._on_notification(None, bytearray(second))  # noqa: SLF001
+    assert coord.data.sensor is None
+    coord._stop_poll()  # noqa: SLF001
+
+
+async def test_a_partial_serial_is_dropped_with_the_connection(
+    hass: HomeAssistant, entry, no_ble, lovelace, clock
+) -> None:
+    """Packets of a serial that arrived before a disconnect do not complete
+    with a packet of a later connection, also while a request is waiting."""
+    await _setup(hass, entry)
+    coord = entry.runtime_data
+    scale = Scale(coord, clock)
+    future = coord.hass.loop.create_future()
+    coord._info_waiters[coord_mod.INFO_SERIAL] = future  # noqa: SLF001
+    coord._on_notification(None, bytearray(SERIAL_FRAMES[:24]))  # noqa: SLF001
+    assert not future.done()
+    scale.disconnect()
+    scale.connect()
+    coord._on_notification(None, bytearray(SERIAL_FRAMES[24:]))  # noqa: SLF001
+    assert not future.done()
+
+
+async def test_an_unchanged_status_writes_no_state(
+    hass: HomeAssistant, entry, no_ble, lovelace, clock
+) -> None:
+    """The status is polled every 5 minutes; only a change reaches the
+    listeners (and so the state machine)."""
+    await _setup(hass, entry)
+    coord = entry.runtime_data
+    scale = Scale(coord, clock)
+    updates: list[int] = []
+    coord.async_add_listener(lambda: updates.append(1))
+    scale.status(5)
+    assert updates == [1]
+    scale.status(5)
+    assert updates == [1]
+    scale.status(10)
+    assert updates == [1, 1]
 
 
 # ---------------------------------------------------------------- status poll
@@ -641,12 +783,7 @@ async def test_request_status_times_out_with_none(
     coord = entry.runtime_data
     scale = Scale(coord, clock)
 
-    async def _timeout(awaitable, _timeout):
-        awaitable.close()
-        raise TimeoutError
-
-    with patch.object(coord_mod.asyncio, "wait_for", _timeout):
-        assert await coord.async_request_status(timeout=0.5) is None
+    assert await coord.async_request_status(timeout=0) is None
     assert scale.client.written == [CMD_GET_STATUS]
 
 

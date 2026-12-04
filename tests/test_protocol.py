@@ -160,6 +160,17 @@ def test_serial_number_assembles_out_of_order() -> None:
     assert asm.feed(frames[1]) == "68B6B32417B0000"
 
 
+def test_serial_assembler_is_reusable_after_a_full_serial() -> None:
+    """A complete serial clears the packets: the same instance assembles the
+    next serial (here out of order) and does not return early."""
+    frames = FrameBuffer().feed(_hex(SERIAL_PACKETS))
+    asm = SerialAssembler()
+    for frame in frames:
+        asm.feed(frame)
+    assert asm.feed(frames[2]) is None and asm.feed(frames[0]) is None
+    assert asm.feed(frames[1]) == "68B6B32417B0000"
+
+
 def test_serial_assembler_ignores_foreign_and_malformed_frames_and_resets() -> None:
     frames = FrameBuffer().feed(_hex(SERIAL_PACKETS))
     asm = SerialAssembler()

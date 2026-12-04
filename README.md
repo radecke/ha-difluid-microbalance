@@ -68,6 +68,10 @@ If the HACS search does not show the integration, do these steps:
 
 If Home Assistant does not discover the scale, select **Settings → Devices & services → Add integration → DiFluid Microbalance**.
 
+Both the setup and **Reconfigure** have one field:
+
+- **Device**: the scale to use. Home Assistant shows the list as "name (address)". The list contains the DiFluid scales that Home Assistant receives at that moment through a Bluetooth adapter or proxy that can connect. In the setup, the list leaves out scales that you already set up. In **Reconfigure**, the list leaves out scales that other entries use, and the current scale is preselected when it is in the list. If no scale is found, Home Assistant shows "No scale found. Turn the scale on and try again."
+
 You can replace a scale and keep all data. Select **Settings → Devices & services → DiFluid Microbalance → Reconfigure**. This keeps the history, the settings and the entity IDs.
 
 ## Entities
@@ -85,12 +89,17 @@ The examples use a scale with the name "Microbalance", for example `sensor.micro
 The integration does not poll the scale for weight data. The scale pushes them (Bluetooth notifications).
 
 1. The integration connects when the scale advertises. If the scale is off, the integration waits. If a connection attempt fails while the scale is still in range, the integration tries again up to three times.
-2. After the connection, the integration asks the scale for its status and switches on the automatic data sending of the scale. Then the scale sends each weight frame by itself. The weight, flow rate, timer and device state update with each frame.
-3. The integration reads the settings of the scale (auto timer start, auto timer stop, weight unit) once after each connection. The integration also reads the firmware version then. It reads the serial number and the model only once.
-4. While the scale is connected, the integration asks for the status every 5 minutes. The status contains the battery level and the charging state. The status also updates when the scale reports a change.
+2. After the connection, the integration asks the scale for its status and switches on the automatic data sending of the scale. Then the scale sends each weight frame by itself. The weight, flow rate and timer update with each weight frame. The device state and the battery level update with each status frame. The integration asks for a status frame after the connection, every 5 minutes and when you use a timer button.
+3. The integration reads the settings of the scale (auto timer start, auto timer stop, weight unit) once after each connection. The integration also reads the firmware version then. It reads the serial number and the model once each time Home Assistant loads the integration. It reads them again after a connection where the scale did not answer.
+4. While the scale is connected, the integration asks for the status every 5 minutes. The status contains the battery level and the charging state.
 5. When the scale disconnects or switches off, the entities become unavailable. The **Connected** binary sensor stays available and shows `off`. The integration connects again when the scale advertises again.
 
-Home Assistant sends no commands for weight data. The integration sends a command only when you use a button, a switch or the select, or when Coffee Assistant uses the scale interface.
+The integration sends no command to get weight data. It sends a command in these cases:
+
+- After each connection: the status request, the switch-on of the automatic data sending, the requests for the settings and for the device information.
+- Every 5 minutes while the scale is connected: the status request.
+- When you use a button, a switch or the select.
+- When Coffee Assistant uses the scale interface.
 
 ## Automation examples
 
@@ -183,7 +192,8 @@ Coffee Assistant cannot use this scale any more.
 
 ## Limitations
 
-- The integration sets itself up when the scale is off. Until the first connection, the entities of the scale are not available. Start the scale to connect.
+- The integration sets itself up when the scale is off. Until the first connection, the entities of the scale are not available, except the **Connected** binary sensor. Start the scale to connect.
+- The setup does not test the connection. The list in the setup shows only scales that Home Assistant receives at that moment. If the scale is out of range later, the setup still finishes and the integration connects when the scale advertises.
 - The integration writes connection loss and connection return only to the debug log. The scale is often switched off on purpose, so these changes are normal. Use the **Connected** binary sensor to see the connection state.
 - The scale accepts only **one** BLE connection. When Home Assistant is connected, the DiFluid app cannot connect. To use the app, disable the integration for that time.
 - The Bluetooth command for power-off does not operate correctly. The scale acknowledges the documented command, but the scale stays on.
@@ -224,7 +234,13 @@ Run `pytest` from the root of the repository. The CI runs the tests against the 
 - `tests/test_connection.py`: connection handling, frame input, races at setup and unload, device info, timer buttons and reconfigure.
 - `tests/test_integration.py`: helpers (a fake scale that sends frames), setup, entities, unload and buttons.
 - `tests/test_provider.py`: the scale interface for Coffee Assistant (registration, one event per frame, timer state, connection, commands, unregistration).
+- `tests/test_coordinator.py`: error paths of the coordinator (advertisements, connection retries, errors and timeouts during the setup, stale disconnect callbacks, unload, status poll, device information, malformed notifications).
+- `tests/test_entities.py`: buttons, select, switches and sensor attributes (what an action writes to the scale and what the entity shows afterward).
+- `tests/test_config_flow.py`: Bluetooth discovery, the user step and reconfigure (abort reasons, selection lists, move of the registry entries).
+- `tests/test_docs.py`: the YAML examples of this README and the icons.
 - `tests/test_migration.py`: the hand-over of the brew features (migration of 0.7.0 and 1.0.0b entries, import marker, repair issue, old resource). The tests use anonymized stores from real installations in `tests/fixtures`.
+
+The type check uses `mypy` in strict mode (configuration in `mypy.ini`). Run `python -m mypy custom_components/difluid_scale`. The CI runs it against the current release.
 
 ## Protocol
 

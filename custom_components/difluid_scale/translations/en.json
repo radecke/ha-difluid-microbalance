@@ -6,6 +6,9 @@
         "description": "Choose a scale to set up",
         "data": {
           "address": "Device"
+        },
+        "data_description": {
+          "address": "The scale to set up. The list shows only scales that Home Assistant receives right now."
         }
       },
       "bluetooth_confirm": {
@@ -15,6 +18,9 @@
         "description": "Choose the scale this entry uses from now on (e.g. a replacement). Entity IDs and their history are kept.",
         "data": {
           "address": "Device"
+        },
+        "data_description": {
+          "address": "The scale this entry uses from now on. The list shows only scales that Home Assistant receives right now and that no other entry uses. The current scale is preselected when it is in the list."
         }
       }
     },

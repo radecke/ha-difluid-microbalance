@@ -294,10 +294,19 @@ def test_strings_and_translations_have_the_same_keys() -> None:
             else:
                 yield f"{prefix}{k}"
 
-    strings = set(keys(json.loads((base / "strings.json").read_text())))
-    for lang in ("en", "de"):
-        trans = set(keys(json.loads((base / "translations" / f"{lang}.json").read_text())))
-        assert trans == strings, lang
+    strings_json = json.loads((base / "strings.json").read_text())
+    strings = set(keys(strings_json))
+    files = sorted((base / "translations").glob("*.json"))
+    assert {f.stem for f in files} >= {"en", "de"}
+    for file in files:
+        trans = set(keys(json.loads(file.read_text())))
+        assert trans == strings, file.stem
+    # Every data field of a config step has a description (also in strings.json,
+    # which the translations mirror key by key).
+    steps = strings_json["config"]["step"]
+    assert {"user", "reconfigure"} <= set(steps)
+    for name, step in steps.items():
+        assert set(step.get("data", {})) == set(step.get("data_description", {})), name
     de = json.loads((base / "translations" / "de.json").read_text())
     issue = de["issues"]["coffee_assistant_available"]
     assert "{name}" in issue["title"] and "{name}" in issue["description"]

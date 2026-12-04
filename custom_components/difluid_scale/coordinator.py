@@ -399,13 +399,13 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
                 for pause, step in setup_steps:
                     await asyncio.sleep(pause)
                     if self._unloading:
-                        if self._client is client:
+                        if self._client is client:  # pragma: no cover  # async_shutdown detaches the client before any await
                             self._client = None
                         await self._async_drop_client(client)
                         return True
                     await step()
                     if self._unloading:
-                        if self._client is client:
+                        if self._client is client:  # pragma: no cover  # async_shutdown detaches the client before any await
                             self._client = None
                         await self._async_drop_client(client)
                         return True
@@ -510,7 +510,7 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         if self._unloading:
             # Unloaded (bleak reports our own disconnect late): nothing of
             # this instance acts any more.
-            if self._client is client:
+            if self._client is client:  # pragma: no cover  # async_shutdown detaches the client first
                 self._client = None
             return
         if self._client is not client and self._client is not None:

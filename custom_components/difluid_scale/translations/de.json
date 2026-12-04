@@ -6,6 +6,9 @@
         "description": "Waage auswählen",
         "data": {
           "address": "Gerät"
+        },
+        "data_description": {
+          "address": "Die Waage, die eingerichtet wird. Die Liste zeigt nur Waagen, die Home Assistant gerade empfängt."
         }
       },
       "bluetooth_confirm": {
@@ -15,6 +18,9 @@
         "description": "Waage wählen, die dieser Eintrag ab jetzt nutzt (z. B. ein Ersatzgerät). Entitäts-IDs und ihr Verlauf bleiben erhalten.",
         "data": {
           "address": "Gerät"
+        },
+        "data_description": {
+          "address": "Die Waage, die dieser Eintrag ab jetzt nutzt. Die Liste zeigt nur Waagen, die Home Assistant gerade empfängt und die kein anderer Eintrag nutzt. Die bisherige Waage ist vorgewählt, wenn sie in der Liste steht."
         }
       }
     },

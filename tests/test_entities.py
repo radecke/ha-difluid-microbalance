@@ -3,6 +3,8 @@ writes to the scale, what the entity shows afterwards, and the failure cases."""
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 pytest.importorskip("pytest_homeassistant_custom_component")
@@ -17,6 +19,7 @@ from test_integration import FakeClient, Scale, _setup, _state, sensor_frame, st
 from custom_components.difluid_scale import button as button_mod  # noqa: E402
 from custom_components.difluid_scale import coordinator as coord_mod  # noqa: E402
 from custom_components.difluid_scale.protocol import (  # noqa: E402
+    CMD_DEVICE_STATUS,
     CMD_GET_STATUS,
     CMD_SETTINGS_AUTO_DETECT_TIMING,
     CMD_SETTINGS_AUTO_STOP_TIMING,
@@ -24,6 +27,7 @@ from custom_components.difluid_scale.protocol import (  # noqa: E402
     CMD_TARE,
     CMD_TIMER_START,
     CMD_TIMER_STOP,
+    FUNC_DEVICE,
     FUNC_SETTINGS,
     DeviceState,
     build_frame,
@@ -64,11 +68,31 @@ class CycleClient(FakeClient):
             )
 
 
+class _AsyncioWithoutPause:
+    """The ``asyncio`` module as ``button.py`` sees it, with a ``sleep`` that
+    returns at once. Everything else passes through, so the patch reaches only
+    the button module and not ``asyncio.sleep`` of Home Assistant or the loop."""
+
+    sleep = staticmethod(AsyncMock())
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        return getattr(asyncio, name)
+
+
 @pytest.fixture(autouse=True)
 def no_button_pauses():
     """The 0.3 s pause between key presses is real time."""
-    with patch.object(button_mod.asyncio, "sleep", AsyncMock()) as sleep:
-        yield sleep
+    with patch.object(button_mod, "asyncio", _AsyncioWithoutPause()) as shim:
+        yield shim.sleep
+
+
+async def test_the_pause_patch_leaves_the_event_loop_alone(hass: HomeAssistant) -> None:
+    """``async_block_till_done`` still runs callbacks that are due."""
+    assert asyncio.sleep is not _AsyncioWithoutPause.sleep
+    seen: list[int] = []
+    hass.loop.call_soon(seen.append, 1)
+    await hass.async_block_till_done()
+    assert seen == [1]
 
 
 async def _scale(hass, entry, clock, state: DeviceState, stuck: bool = False) -> CycleClient:
@@ -324,3 +348,34 @@ async def test_weight_sensor_attributes_name_the_display_unit(
     assert state is not None and state.state == grams
     assert state.attributes["scale_unit"] == scale_unit
     assert state.attributes["scale_value"] == weight
+
+
+async def test_battery_sensor_attributes_show_charging_state_and_raw_status(
+    hass: HomeAssistant, entry, no_ble, lovelace, clock
+) -> None:
+    await _setup(hass, entry)
+    scale = Scale(entry.runtime_data, clock)
+    data = bytes((IDLE, 55, 1, 0, 0, 0, 0, 0))
+    scale.coord._on_notification(  # noqa: SLF001
+        None, bytearray(build_frame(FUNC_DEVICE, CMD_DEVICE_STATUS, data))
+    )
+    state = hass.states.get("sensor.microbalance_battery")
+    assert state is not None and state.state == "55"
+    assert state.attributes["charging"] is True
+    assert state.attributes["device_state"] == "idle"
+    assert state.attributes["raw_status"] == data.hex(" ")
+
+
+async def test_device_state_sensor_shows_unknown_for_an_undocumented_state(
+    hass: HomeAssistant, entry, no_ble, lovelace, clock
+) -> None:
+    """A state value that is not in the protocol is no valid enum option: the
+    sensor shows unknown (no error), the battery attribute keeps the number."""
+    await _setup(hass, entry)
+    scale = Scale(entry.runtime_data, clock)
+    scale.status(IDLE)
+    assert _state(hass, "sensor.microbalance_device_state") == "idle"
+    scale.status(99)
+    assert _state(hass, "sensor.microbalance_device_state") == "unknown"
+    battery = hass.states.get("sensor.microbalance_battery")
+    assert battery is not None and battery.attributes["device_state"] == "unknown_99"

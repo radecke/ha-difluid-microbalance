@@ -27,6 +27,7 @@ Tested with model `DFT-S101`, firmware `V320` and `V326`.
 - [Entities](#entities)
 - [Use with Coffee Assistant](#use-with-coffee-assistant)
 - [Upgrade from 0.7.0 or 1.0.0b](#upgrade-from-070-or-100b)
+- [Removal](#removal)
 - [Limitations](#limitations)
 - [Troubleshooting](#troubleshooting)
 - [Development and tests](#development-and-tests)
@@ -101,6 +102,21 @@ Then do these steps:
 2. When you add the station, select *Import data from DiFluid*.
 
 The [upgrade guide](docs/upgrading.md) lists all changes: entity IDs, services, event and card. It also tells how to return to the old version.
+
+## Removal
+
+1. Go to **Settings** > **Devices & services** > **DiFluid Microbalance**.
+2. Select the menu (three dots) of the scale, then **Delete**.
+3. If you installed the integration with HACS, remove the repository in HACS. Then restart Home Assistant.
+
+When you delete the scale, the integration does these steps:
+
+- It stops the connection to the scale and removes the scale from the scale interface.
+- It deletes the repair issue of the scale.
+- It deletes the old stores of the brew features: brews, learned stop model, beans and recipes.
+- It deletes the import marker that Coffee Assistant wrote after the import.
+
+Coffee Assistant cannot use this scale any more as a scale interface.
 
 ## Limitations
 

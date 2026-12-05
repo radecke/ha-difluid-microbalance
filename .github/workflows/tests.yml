@@ -32,8 +32,8 @@ jobs:
       - name: Coverage per module
         run: python .github/scripts/check_module_coverage.py coverage.json 96
 
-  # Current release: Home Assistant 2026.11.3. From 2026.11 the test helpers
-  # are the package pytest-homeassistant (same version as Home Assistant).
+  # Home Assistant 2026.11.3. From 2026.11 the test helpers are the package
+  # pytest-homeassistant (same version as Home Assistant).
   pytest-2026-11-3:
     runs-on: "ubuntu-latest"
     steps:
@@ -47,6 +47,28 @@ jobs:
           python -m pip install "pytest-homeassistant==2026.11.3"
           constraints="$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
           python -m pip install -c "$constraints" "pytest-homeassistant[bluetooth]==2026.11.3"
+          # Coverage gate: a development tool, not a dependency of the integration.
+          python -m pip install "pytest-cov==7.1.0"
+      - name: pytest
+        run: python -m pytest -q -p no:cacheprovider -p no:respx --cov=custom_components/difluid_scale --cov-report=term-missing --cov-report=json:coverage.json --cov-fail-under=96
+      - name: Coverage per module
+        run: python .github/scripts/check_module_coverage.py coverage.json 96
+
+  # Home Assistant 2026.12.0, the version of the installation. Same install
+  # method as the 2026.11.3 job.
+  pytest-2026-12-0:
+    runs-on: "ubuntu-latest"
+    steps:
+      - uses: "actions/checkout@v4"
+      - uses: "actions/setup-python@v5"
+        with:
+          python-version: "3.14"
+      - name: Install test environment
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pytest-homeassistant==2026.12.0"
+          constraints="$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
+          python -m pip install -c "$constraints" "pytest-homeassistant[bluetooth]==2026.12.0"
           # Coverage gate: a development tool, not a dependency of the integration.
           python -m pip install "pytest-cov==7.1.0"
       - name: pytest

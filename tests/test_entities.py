@@ -239,7 +239,12 @@ async def test_timer_button_aborts_when_a_status_request_fails_midway(
 
 
 async def test_every_test_gets_a_fresh_pause_mock(no_button_pauses: AsyncMock) -> None:
-    """No call count carries over from an earlier test."""
+    """No call count carries over from an earlier test. This holds when the test
+    runs alone: two shims never share a ``sleep`` mock."""
+    first, second = _AsyncioWithoutPause(), _AsyncioWithoutPause()
+    assert first.sleep is not second.sleep
+    assert no_button_pauses is button_mod.asyncio.sleep
+    assert no_button_pauses is not first.sleep
     no_button_pauses.assert_not_awaited()
 
 

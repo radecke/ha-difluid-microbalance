@@ -110,7 +110,7 @@ The scale sends 4 to 5 weight frames per second. The entities do not write a new
   - The first change writes at once.
   - If the value changes again within 0.5 s, the sensor waits. It writes the last value with the first frame that shows no change (the scale stands still). If no frame comes, it writes the last value 0.5 s after the last write at the latest.
   - The final value after standstill, a change of the weight unit, a tare (the weight goes to zero), a lost connection and the return of the connection write at once. They do not wait for the 0.5 s.
-  - A short intermediate value can stay up to 0.5 s before it shows. An automation on a weight window (`numeric_state` with `for:`) needs a `for:` of at least 0.5 s.
+  - A value that the scale showed only briefly can stay as the state for up to 0.5 s. With a shorter `for:`, an automation on a weight window (`numeric_state`) can trigger on such a value. Use a `for:` of at least 0.5 s.
 - All other entities write a new state only when their own state or attributes change. A weight frame does not write them.
 
 If you need every frame, use the scale interface (provider interface) and not the sensors. The scale interface gets each frame, without a limit. [Coffee Assistant](#use-with-coffee-assistant) does this. See [docs/entity-rate.md](docs/entity-rate.md).

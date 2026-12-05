@@ -25,7 +25,7 @@ The values are not changed. Only the number of state writes is smaller. Statisti
 
 ## Automations
 
-A short intermediate value can stay up to 0.5 s before the entity shows it. Use a `for:` of at least 0.5 s in an automation on a weight window (`numeric_state` with `for:`). A shorter `for:` can miss a value that was only briefly in the window.
+A value that the scale showed only briefly can stay as the state for up to 0.5 s. With a shorter `for:`, an automation on a weight window (`numeric_state`) can trigger on such a value. Use a `for:` of at least 0.5 s. If you need every frame, use the provider interface.
 
 If you need every frame, use the scale interface (next section).
 

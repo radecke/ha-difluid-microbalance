@@ -287,14 +287,21 @@ async def test_gering_warns_once_only_with_a_consumer(
     await _setup(hass, entry)
     coord = entry.runtime_data
     frame = bytearray(sensor_frame(5.0, 0.0, 0, unit=WeightUnit.GERING))
+
+    def ours() -> list[logging.LogRecord]:
+        # Only the integration: under load asyncio logs slow callbacks, too.
+        return [
+            r for r in caplog.records if r.name.startswith("custom_components.difluid_scale")
+        ]
+
     with caplog.at_level(logging.DEBUG, logger=coord_mod.__name__):
         coord._on_notification(None, frame)  # noqa: SLF001
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [r for r in ours() if r.levelno >= logging.WARNING]
         coord._unit_warned = False  # noqa: SLF001
         coord.provider.add_listener(Recorder())
         for _ in range(3):
             coord._on_notification(None, frame)  # noqa: SLF001
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [r for r in ours() if r.levelno == logging.WARNING]
     assert len(warnings) == 1 and "cannot be converted to grams" in warnings[0].message
 
 

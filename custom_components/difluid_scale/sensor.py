@@ -172,7 +172,8 @@ class DifluidThrottledSensor(DifluidSensor):
       ENTITY_WRITE_INTERVAL after the last write (also if no frame comes).
     * A change of the availability or of the weight unit (this includes the
       first frame after the connection) and, for the weight, a change to zero
-      are written at once.
+      are written at once. So is the first frame after the entity became
+      available again (a reconnect).
 
     Consumers that need every frame use the scale provider interface.
     """
@@ -187,6 +188,7 @@ class DifluidThrottledSensor(DifluidSensor):
         self._pending: tuple[object, ...] | None = None
         self._cancel_backstop: CALLBACK_TYPE | None = None
         self._seen_sensor: object = None
+        self._fresh = False
 
     def _mode(self) -> tuple[bool, int | None]:
         """Availability and unit of the scale: a change shows at once."""
@@ -233,6 +235,14 @@ class DifluidThrottledSensor(DifluidSensor):
         sensor = self.coordinator.data.sensor
         is_frame = sensor is not self._seen_sensor
         self._seen_sensor = sensor
+        # The first frame after a reconnect shows at once. ``data.sensor``
+        # survives the disconnect, so the unit alone does not tell it.
+        first_frame = False
+        if not self.available:
+            self._fresh = True
+        elif is_frame and self._fresh:
+            self._fresh = False
+            first_frame = True
         key = self._write_key()
         shown = self._last_key
         if key == shown:
@@ -243,6 +253,7 @@ class DifluidThrottledSensor(DifluidSensor):
         wait = self._last_write + ENTITY_WRITE_INTERVAL - now
         if (
             wait <= 0
+            or first_frame
             or self._must_write_now(key, shown)
             or (is_frame and key == self._pending)
         ):

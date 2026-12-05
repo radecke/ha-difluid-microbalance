@@ -73,7 +73,8 @@ class _AsyncioWithoutPause:
     returns at once. Everything else passes through, so the patch reaches only
     the button module and not ``asyncio.sleep`` of Home Assistant or the loop."""
 
-    sleep = staticmethod(AsyncMock())
+    def __init__(self) -> None:
+        self.sleep = AsyncMock()  # one mock per instance, so per test
 
     def __getattr__(self, name: str):  # noqa: ANN204
         return getattr(asyncio, name)
@@ -88,7 +89,7 @@ def no_button_pauses():
 
 async def test_the_pause_patch_leaves_the_event_loop_alone(hass: HomeAssistant) -> None:
     """``async_block_till_done`` still runs callbacks that are due."""
-    assert asyncio.sleep is not _AsyncioWithoutPause.sleep
+    assert asyncio.sleep is not button_mod.asyncio.sleep
     seen: list[int] = []
     hass.loop.call_soon(seen.append, 1)
     await hass.async_block_till_done()
@@ -147,6 +148,33 @@ async def test_start_timer_clicks_until_the_scale_reports_timing(
     assert _state(hass, "sensor.microbalance_device_state") == "timing"
     # every click is checked against the reported state before the next one
     assert client.written == [CMD_GET_STATUS] + [CMD_TIMER_START, CMD_GET_STATUS] * clicks
+
+
+async def test_timer_clicks_are_paused_by_0_3_seconds_each(
+    hass: HomeAssistant, entry, no_ble, lovelace, clock, no_button_pauses
+) -> None:
+    """Click, pause of 0.3 s, then the status request; the next click only
+    after the pause."""
+    client = await _scale(hass, entry, clock, IDLE)
+    pause = ("pause", 0.3)
+    no_button_pauses.side_effect = lambda seconds: client.written.append(("pause", seconds))
+    await _press(hass, "start_timer")
+    assert client.written == [
+        CMD_GET_STATUS,
+        CMD_TIMER_START, pause, CMD_GET_STATUS,
+        CMD_TIMER_START, pause, CMD_GET_STATUS,
+    ]  # fmt: skip
+
+
+async def test_reset_pauses_0_3_seconds_after_stopping_a_running_timer(
+    hass: HomeAssistant, entry, no_ble, lovelace, clock, no_button_pauses
+) -> None:
+    client = await _scale(hass, entry, clock, TIMING)
+    pause = ("pause", 0.3)
+    no_button_pauses.side_effect = lambda seconds: client.written.append(("pause", seconds))
+    await _press(hass, "reset_timer")
+    writes = [w for w in client.written if w != CMD_GET_STATUS]
+    assert writes == [CMD_TIMER_STOP, pause, CMD_TIMER_START, pause]
 
 
 @pytest.mark.parametrize("button", ["start_timer", "reset_timer"])
@@ -208,6 +236,11 @@ async def test_timer_button_aborts_when_a_status_request_fails_midway(
         await _press(hass, "start_timer")
     assert err.value.translation_key == "write_failed"
     assert client.written.count(CMD_TIMER_START) == 1
+
+
+async def test_every_test_gets_a_fresh_pause_mock(no_button_pauses: AsyncMock) -> None:
+    """No call count carries over from an earlier test."""
+    no_button_pauses.assert_not_awaited()
 
 
 # ------------------------------------------------------------------- select

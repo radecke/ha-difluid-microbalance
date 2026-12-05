@@ -28,7 +28,9 @@ jobs:
           reqs="$(python -c 'import homeassistant, json, pathlib; c = pathlib.Path(homeassistant.__file__).parent / "components"; print(" ".join(r for d in ("bluetooth", "usb") for r in json.loads((c / d / "manifest.json").read_text())["requirements"]))')"
           python -m pip install -c "$constraints" $reqs
       - name: pytest
-        run: python -m pytest -q -p no:cacheprovider --cov=custom_components/difluid_scale --cov-report=term-missing --cov-fail-under=96
+        run: python -m pytest -q -p no:cacheprovider --cov=custom_components/difluid_scale --cov-report=term-missing --cov-report=json:coverage.json --cov-fail-under=96
+      - name: Coverage per module
+        run: python .github/scripts/check_module_coverage.py coverage.json 96
 
   # Current release: Home Assistant 2026.11.3. From 2026.11 the test helpers
   # are the package pytest-homeassistant (same version as Home Assistant).
@@ -48,7 +50,9 @@ jobs:
           # Coverage gate: a development tool, not a dependency of the integration.
           python -m pip install "pytest-cov==7.1.0"
       - name: pytest
-        run: python -m pytest -q -p no:cacheprovider -p no:respx --cov=custom_components/difluid_scale --cov-report=term-missing --cov-fail-under=96
+        run: python -m pytest -q -p no:cacheprovider -p no:respx --cov=custom_components/difluid_scale --cov-report=term-missing --cov-report=json:coverage.json --cov-fail-under=96
+      - name: Coverage per module
+        run: python .github/scripts/check_module_coverage.py coverage.json 96
 
   # Strict typing: mypy --strict (configuration in mypy.ini) against the
   # current release. mypy is a development tool, not a dependency of the

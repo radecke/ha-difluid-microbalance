@@ -68,7 +68,7 @@ If the HACS search does not show the integration, do these steps:
 
 If Home Assistant does not discover the scale, select **Settings → Devices & services → Add integration → DiFluid Microbalance**.
 
-Both the setup and **Reconfigure** have one field:
+When Home Assistant discovers the scale, the setup shows a confirmation form with no field. Confirm the form to add the scale. The manual setup and **Reconfigure** have one field:
 
 - **Device**: the scale to use. Home Assistant shows the list as "name (address)". The list contains the DiFluid scales that Home Assistant receives at that moment through a Bluetooth adapter or proxy that can connect. In the setup, the list leaves out scales that you already set up. In **Reconfigure**, the list leaves out scales that other entries use, and the current scale is preselected when it is in the list. If no scale is found, Home Assistant shows "No scale found. Turn the scale on and try again."
 

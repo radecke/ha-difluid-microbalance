@@ -4,6 +4,7 @@ Coffee Assistant: the consumer here is a plain duck-typed listener."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, patch
 
@@ -479,8 +480,18 @@ async def test_request_timer_state_without_answer_does_not_raise(
         awaitable.close()
         raise TimeoutError
 
-    with patch.object(coord_mod.asyncio, "wait_for", _timeout):
+    class _AsyncioTimingOut:
+        """``asyncio`` as the coordinator sees it; only ``wait_for`` differs,
+        so the loop and other modules keep the real one."""
+
+        wait_for = staticmethod(_timeout)
+
+        def __getattr__(self, name: str):  # noqa: ANN204
+            return getattr(asyncio, name)
+
+    with patch.object(coord_mod, "asyncio", _AsyncioTimingOut()):
         await provider.async_request_timer_state()
+        assert asyncio.wait_for is not _timeout  # the patch stays in the coordinator module
     assert scale.client.written == [CMD_GET_STATUS]
 
 

@@ -4,6 +4,7 @@ device-info requests and malformed notifications."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 import logging
 from typing import Any
@@ -155,25 +156,26 @@ async def test_advertisement_connects_once_and_not_when_connected_or_connecting(
 ) -> None:
     await _setup(hass, entry)
     coord = entry.runtime_data
-    release = False
+    release = asyncio.Event()
+    started = asyncio.Event()
     attempts = 0
 
     async def _connect() -> bool:
         nonlocal attempts
         attempts += 1
-        while not release:
-            await hass.async_block_till_done(wait_background_tasks=False)
-            await hass.async_add_executor_job(lambda: None)
+        started.set()
+        await release.wait()
         return True
 
     info = _service_info(0)
     with patch.object(coord, "_async_connect", _connect):
         coord._async_on_advertisement(info, None)  # noqa: SLF001
         coord._async_on_advertisement(info, None)  # second one while connecting
-        await hass.async_add_executor_job(lambda: None)
+        await started.wait()
         assert attempts == 1 and coord._connecting  # noqa: SLF001
-        release = True
-        await hass.async_block_till_done()
+        release.set()
+        # The connect runs as a config entry background task.
+        await hass.async_block_till_done(wait_background_tasks=True)
         assert not coord._connecting  # noqa: SLF001
         # Connected: the next advertisement does nothing.
         Scale(coord, clock)

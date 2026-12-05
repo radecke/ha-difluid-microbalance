@@ -41,6 +41,9 @@ class DifluidConnectedSensor(DifluidEntity, BinarySensorEntity):
         """Always available so it can report 'disconnected'."""
         return True
 
+    def _write_key(self) -> tuple[object, ...]:
+        return (self.is_on,)
+
     @property
     def is_on(self) -> bool:
         """Return True while connected."""

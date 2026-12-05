@@ -105,6 +105,7 @@ _TIMER_STOPPED_STATES = {
 _TIMER_RESET_STATES = {DeviceState.IDLE, DeviceState.TIMER_READY}
 
 type KeyEventListener = Callable[[str], None]
+type FrameListener = Callable[[], None]
 
 type DifluidConfigEntry = ConfigEntry[DifluidCoordinator]
 
@@ -156,6 +157,7 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         self._unloading = False
         self._status_event = asyncio.Event()
         self._key_listeners: list[KeyEventListener] = []
+        self._frame_listeners: list[FrameListener] = []
         self._serial = SerialAssembler()
         self._info_waiters: dict[str, asyncio.Future[str]] = {}
         self.device_info: dict[str, str] = {}
@@ -171,6 +173,8 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         self._status: StatusData | None = None
         self._settings: dict[int, int] = {}
         self._changed = False
+        # A scale (weight) frame was in the notification being handled.
+        self._sensor_frame = False
         # Warned about a weight unit without a gram conversion (audit B8).
         self._unit_warned = False
         # Throttled error logging per handler (_guarded).
@@ -565,6 +569,7 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         self._status = self.data.status
         self._settings = self.data.settings
         self._changed = False
+        self._sensor_frame = False
         events: list[str] = []
         self._recent_payloads.append(bytes(payload))
         try:
@@ -588,6 +593,11 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         else:
             # Keep the tick (not exposed) current without writing state.
             self.data = new_data
+            if self._sensor_frame:
+                # A frame that changed nothing still tells the throttled
+                # sensors that the scale stands still.
+                for frame_listener in list(self._frame_listeners):
+                    self._guarded("frame listener", frame_listener)
         for event in events:
             _LOGGER.debug("%s: key event %s", self.address, event)
             for listener in list(self._key_listeners):
@@ -627,10 +637,12 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
     def _handle_frame(self, frame: Frame, events: list[str]) -> None:
         """Decode one frame into the pending data of this notification."""
         if (new_sensor := parse_sensor(frame)) is not None:
+            self._sensor_frame = True
             sensor = self._sensor
             if (
                 sensor is not None
                 and abs(new_sensor.weight_raw - sensor.weight_raw) >= WEIGHT_JUMP_LOG_RAW
+                and _LOGGER.isEnabledFor(logging.DEBUG)
             ):
                 # Debug only (audit A1): placing or lifting a cup does this
                 # every brew; it was a WARNING with the address and raw
@@ -777,6 +789,22 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         def _remove() -> None:
             if listener in self._key_listeners:
                 self._key_listeners.remove(listener)
+
+        return _remove
+
+    @callback
+    def async_add_frame_listener(self, listener: FrameListener) -> CALLBACK_TYPE:
+        """Register a callback for a scale frame that changed no value.
+
+        A frame with a changed value reaches the entities through the normal
+        coordinator update. Return unsubscribe.
+        """
+        self._frame_listeners.append(listener)
+
+        @callback
+        def _remove() -> None:
+            if listener in self._frame_listeners:
+                self._frame_listeners.remove(listener)
 
         return _remove
 

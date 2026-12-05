@@ -13,10 +13,12 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfMass
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.event import async_call_later
 
-from .coordinator import DifluidConfigEntry, DifluidData
+from .const import ENTITY_WRITE_INTERVAL
+from .coordinator import DifluidConfigEntry, DifluidCoordinator, DifluidData
 from .entity import DifluidEntity
 from .protocol import DeviceState, WeightUnit
 
@@ -29,6 +31,11 @@ class DifluidSensorEntityDescription(SensorEntityDescription):
 
     value_fn: Callable[[DifluidData], float | int | str | None]
     attrs_fn: Callable[[DifluidData], dict[str, Any] | None] = lambda _: None
+    # Written at most every ENTITY_WRITE_INTERVAL (a value that changes with
+    # each scale frame).
+    throttled: bool = False
+    # Throttled sensor: a change to zero is written at once (tare).
+    write_zero_now: bool = False
 
 
 def _weight(data: DifluidData) -> float | None:
@@ -79,6 +86,8 @@ SENSORS: tuple[DifluidSensorEntityDescription, ...] = (
         suggested_display_precision=1,
         value_fn=_weight,
         attrs_fn=_weight_attrs,
+        throttled=True,
+        write_zero_now=True,
     ),
     DifluidSensorEntityDescription(
         key="flow_rate",
@@ -88,6 +97,7 @@ SENSORS: tuple[DifluidSensorEntityDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
         value_fn=lambda d: d.sensor.flow_rate if d.sensor else None,
+        throttled=True,
     ),
     DifluidSensorEntityDescription(
         key="timer",
@@ -97,6 +107,7 @@ SENSORS: tuple[DifluidSensorEntityDescription, ...] = (
         # state class: a counter that resets every brew is no measurement
         # worth long-term statistics.
         value_fn=lambda d: d.sensor.timer if d.sensor else None,
+        throttled=True,
     ),
     DifluidSensorEntityDescription(
         key="battery",
@@ -125,7 +136,12 @@ async def async_setup_entry(
 ) -> None:
     """Set up sensors."""
     coordinator = entry.runtime_data
-    async_add_entities(DifluidSensor(coordinator, desc) for desc in SENSORS)
+    async_add_entities(
+        (DifluidThrottledSensor if desc.throttled else DifluidSensor)(
+            coordinator, desc
+        )
+        for desc in SENSORS
+    )
 
 
 class DifluidSensor(DifluidEntity, SensorEntity):
@@ -142,3 +158,107 @@ class DifluidSensor(DifluidEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any] | None:
         """Return extra attributes."""
         return self.entity_description.attrs_fn(self.coordinator.data)
+
+    def _write_key(self) -> tuple[object, ...]:
+        return (self.available, self.native_value, self.extra_state_attributes)
+
+
+class DifluidThrottledSensor(DifluidSensor):
+    """A sensor that follows the scale frames, written at most twice a second.
+
+    * The first change is written at once.
+    * Later changes wait. The last value is written with the first frame that
+      shows no change (the scale stands still), and at the latest
+      ENTITY_WRITE_INTERVAL after the last write (also if no frame comes).
+    * A change of the availability or of the weight unit (this includes the
+      first frame after the connection) and, for the weight, a change to zero
+      are written at once.
+
+    Consumers that need every frame use the scale provider interface.
+    """
+
+    def __init__(
+        self, coordinator: DifluidCoordinator, description: DifluidSensorEntityDescription
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, description)
+        self._last_write = 0.0
+        self._last_mode: tuple[bool, int | None] = (False, None)
+        self._pending: tuple[object, ...] | None = None
+        self._cancel_backstop: CALLBACK_TYPE | None = None
+        self._seen_sensor: object = None
+
+    def _mode(self) -> tuple[bool, int | None]:
+        """Availability and unit of the scale: a change shows at once."""
+        sensor = self.coordinator.data.sensor
+        return (self.available, sensor.unit if sensor else None)
+
+    async def async_added_to_hass(self) -> None:
+        """Listen for frames without a change; cancel the timer on removal."""
+        await super().async_added_to_hass()
+        self._last_write = self.hass.loop.time()
+        self._last_mode = self._mode()
+        self.async_on_remove(
+            self.coordinator.async_add_frame_listener(self._handle_coordinator_update)
+        )
+        self.async_on_remove(self._clear_pending)
+
+    def _clear_pending(self) -> None:
+        self._pending = None
+        if self._cancel_backstop is not None:
+            self._cancel_backstop()
+            self._cancel_backstop = None
+
+    def _write_now(self, key: tuple[object, ...], now: float) -> None:
+        self._clear_pending()
+        self._last_key = key
+        self._last_mode = self._mode()
+        self._last_write = now
+        self.async_write_ha_state()
+
+    def _must_write_now(self, key: tuple[object, ...], shown: tuple[object, ...]) -> bool:
+        if self._mode() != self._last_mode:
+            return True
+        # The first frame after the connection and a switch to or from a unit
+        # without a gram value change the mode, too.
+        return (
+            self.entity_description.write_zero_now
+            and key[1] == 0
+            and shown[1] != 0
+        )
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Write now, or wait for the next frame or the backstop timer."""
+        sensor = self.coordinator.data.sensor
+        is_frame = sensor is not self._seen_sensor
+        self._seen_sensor = sensor
+        key = self._write_key()
+        shown = self._last_key
+        if key == shown:
+            self._clear_pending()
+            return
+        assert shown is not None  # set when the entity was added
+        now = self.hass.loop.time()
+        wait = self._last_write + ENTITY_WRITE_INTERVAL - now
+        if (
+            wait <= 0
+            or self._must_write_now(key, shown)
+            or (is_frame and key == self._pending)
+        ):
+            self._write_now(key, now)
+            return
+        self._pending = key
+        if self._cancel_backstop is None:
+            self._cancel_backstop = async_call_later(
+                self.hass, wait, self._handle_backstop
+            )
+
+    @callback
+    def _handle_backstop(self, _now: object) -> None:
+        """No frame came: write the waiting value."""
+        self._cancel_backstop = None
+        self._pending = None
+        key = self._write_key()
+        if key != self._last_key:
+            self._write_now(key, self.hass.loop.time())

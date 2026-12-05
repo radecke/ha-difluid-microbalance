@@ -23,7 +23,14 @@ from pytest_homeassistant_custom_component.common import (  # noqa: E402
     async_fire_time_changed,
 )
 from test_connection import ConnectClient, _device  # noqa: E402
-from test_integration import FakeClient, Scale, _setup, _state, sensor_frame  # noqa: E402
+from test_integration import (  # noqa: E402
+    FakeClient,
+    Scale,
+    _let_time_pass,
+    _setup,
+    _state,
+    sensor_frame,
+)
 
 from custom_components.difluid_scale import coordinator as coord_mod  # noqa: E402
 from custom_components.difluid_scale.const import (  # noqa: E402
@@ -977,7 +984,7 @@ async def test_unknown_frame_is_only_logged(
 
 
 async def test_notification_that_cannot_be_split_is_dropped_with_an_error_log(
-    hass: HomeAssistant, entry, no_ble, lovelace, clock, caplog
+    hass: HomeAssistant, entry, no_ble, lovelace, clock, caplog, freezer
 ) -> None:
     await _setup(hass, entry)
     coord = entry.runtime_data
@@ -993,4 +1000,5 @@ async def test_notification_that_cannot_be_split_is_dropped_with_an_error_log(
     assert "could not split notification" in caplog.text and "bad buffer" in caplog.text
     assert _state(hass, "sensor.microbalance_weight") == "7.0"  # last good value stays
     scale.run(0.1, 8.0)  # and the next notification is handled again
+    await _let_time_pass(hass, freezer)  # a second weight within 0.5 s waits
     assert _state(hass, "sensor.microbalance_weight") == "8.0"

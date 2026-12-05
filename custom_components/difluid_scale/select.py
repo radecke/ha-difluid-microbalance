@@ -36,6 +36,9 @@ async def async_setup_entry(
 class DifluidUnitSelect(DifluidEntity, SelectEntity):
     """Display unit (Func 1 Cmd 4); also follows the unit in sensor frames."""
 
+    def _write_key(self) -> tuple[object, ...]:
+        return (self.available, self.current_option)
+
     @property
     def current_option(self) -> str | None:
         """Return the unit last reported by the scale."""

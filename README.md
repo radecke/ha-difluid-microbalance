@@ -26,6 +26,7 @@ Tested with model `DFT-S101`, firmware `V320` and `V326`.
 - [Setup](#setup)
 - [Entities](#entities)
 - [How the data updates](#how-the-data-updates)
+- [Update rate of the entities](#update-rate-of-the-entities)
 - [Automation examples](#automation-examples)
 - [Use with Coffee Assistant](#use-with-coffee-assistant)
 - [Upgrade from 0.7.0 or 1.0.0b](#upgrade-from-070-or-100b)
@@ -89,7 +90,7 @@ The examples use a scale with the name "Microbalance", for example `sensor.micro
 The integration does not poll the scale for weight data. The scale pushes them (Bluetooth notifications).
 
 1. The integration connects when the scale advertises. If the scale is off, the integration waits. If a connection attempt fails while the scale is still in range, the integration tries again up to three times.
-2. After the connection, the integration asks the scale for its status and switches on the automatic data sending of the scale. Then the scale sends each weight frame by itself. The weight, flow rate and timer update with each weight frame. The device state and the battery level update with each status frame. The integration asks for a status frame after the connection, every 5 minutes and when you use a timer button.
+2. After the connection, the integration asks the scale for its status and switches on the automatic data sending of the scale. Then the scale sends each weight frame by itself. The weight, flow rate and timer follow the weight frames, at most twice a second (see [Update rate of the entities](#update-rate-of-the-entities)). The device state and the battery level update with each status frame. The integration asks for a status frame after the connection, every 5 minutes and when you use a timer button.
 3. The integration reads the settings of the scale (auto timer start, auto timer stop, weight unit) once after each connection. The integration also reads the firmware version then. It reads the serial number and the model once each time Home Assistant loads the integration. It reads them again after a connection where the scale did not answer.
 4. While the scale is connected, the integration asks for the status every 5 minutes. The status contains the battery level and the charging state.
 5. When the scale disconnects or switches off, the entities become unavailable. The **Connected** binary sensor stays available and shows `off`. The integration connects again when the scale advertises again.
@@ -100,6 +101,18 @@ The integration sends no command to get weight data. It sends a command in these
 - Every 5 minutes while the scale is connected: the status request.
 - When you use a button, a switch or the select.
 - When Coffee Assistant uses the scale interface.
+
+## Update rate of the entities
+
+The scale sends 4 to 5 weight frames per second. The entities do not write a new state for each frame. This keeps the load on Home Assistant and on the recorder low.
+
+- **Weight**, **Flow rate** and **Timer** write a new state at most every 0.5 s.
+  - The first change writes at once.
+  - If the value changes again within 0.5 s, the sensor waits. It writes the last value with the first frame that shows no change (the scale stands still). If no frame comes, it writes the last value 0.5 s after the last write at the latest.
+  - A change of the weight unit, a tare (the weight goes to zero), a lost connection and the return of the connection write at once.
+- All other entities write a new state only when their own state or attributes change. A weight frame does not write them.
+
+If you need every frame, use the scale interface (provider interface) and not the sensors. The scale interface gets each frame, without a limit. [Coffee Assistant](#use-with-coffee-assistant) does this. See [docs/entity-rate.md](docs/entity-rate.md).
 
 ## Automation examples
 
@@ -153,7 +166,7 @@ actions:
 2. Add a **coffee station**.
 3. For **Scale**, select *Scale integration*. Then select this scale.
 
-The station then gets each weight frame, the timer and the state of the scale. The station can tare the scale (the **Tare** button of the station) and stop the timer of the scale. DiFluid and Coffee Assistant do not import each other. If Coffee Assistant is not installed, DiFluid operates without changes.
+The station then gets each weight frame, the timer and the state of the scale. It gets them from the scale interface, not from the sensors, so the update rate of the sensors does not limit it. The station can tare the scale (the **Tare** button of the station) and stop the timer of the scale. DiFluid and Coffee Assistant do not import each other. If Coffee Assistant is not installed, DiFluid operates without changes.
 
 The [scale interface documentation](https://github.com/radecke/ha-coffee-assistant/blob/main/docs/scale_provider.md) of Coffee Assistant describes the scale interface for developers of other scale integrations. This integration supplies these capabilities: timer count, timer state, tare, flow, and the state of the *Auto timer stop* setting of the scale.
 

@@ -64,6 +64,9 @@ class DifluidSettingSwitch(DifluidEntity, SwitchEntity):
         super().__init__(coordinator, description)
         self._cmd = cmd
 
+    def _write_key(self) -> tuple[object, ...]:
+        return (self.available, self.is_on)
+
     @property
     def is_on(self) -> bool | None:
         """Return the last value reported by the scale."""

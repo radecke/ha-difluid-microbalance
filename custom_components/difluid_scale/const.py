@@ -141,3 +141,6 @@ ISSUE_COFFEE_ASSISTANT_AVAILABLE: Final = "coffee_assistant_available"
 
 # Old Lovelace resource of the brew card (served by DiFluid up to 1.0.0b9).
 LEGACY_CARD_URL_PREFIX: Final = f"/{DOMAIN}/"
+
+# Weight, flow rate and timer write their state at most this often (seconds).
+ENTITY_WRITE_INTERVAL = 0.5

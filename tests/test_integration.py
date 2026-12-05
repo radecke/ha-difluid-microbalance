@@ -12,7 +12,10 @@ pytest.importorskip("pytest_homeassistant_custom_component")
 
 from homeassistant.core import HomeAssistant  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
-from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
+from pytest_homeassistant_custom_component.common import (  # noqa: E402
+    MockConfigEntry,
+    async_fire_time_changed_exact,
+)
 
 from conftest import ADDR, Clock  # noqa: E402
 
@@ -109,6 +112,14 @@ class Scale:
 
 async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def _let_time_pass(hass: HomeAssistant, freezer, seconds: float = 0.5) -> None:  # noqa: ANN001
+    """Weight, flow rate and timer write at most every 0.5 s: let the interval
+    pass so the backstop timer writes the value that waits."""
+    freezer.tick(seconds)
+    async_fire_time_changed_exact(hass)
     await hass.async_block_till_done()
 
 
@@ -213,13 +224,14 @@ async def test_ha_stop_disconnects_the_scale(
 
 
 async def test_sensor_frame_updates_weight_flow_timer_entities(
-    hass: HomeAssistant, entry, no_ble, lovelace, clock
+    hass: HomeAssistant, entry, no_ble, lovelace, clock, freezer
 ) -> None:
     await _setup(hass, entry)
     scale = Scale(entry.runtime_data, clock)
     scale.run(0.1, lambda r: 36.4, 1.8)
     scale.timer_start = clock.t - 12
     scale.run(0.1, 36.4, 1.8)
+    await _let_time_pass(hass, freezer)  # the timer change waits for the backstop
     assert _state(hass, "sensor.microbalance_weight") == "36.4"
     assert _state(hass, "sensor.microbalance_flow_rate") == "1.8"
     assert _state(hass, "sensor.microbalance_timer") == "12"

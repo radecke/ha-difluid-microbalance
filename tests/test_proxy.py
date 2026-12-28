@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import importlib.util
 import logging
+import sys
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -21,6 +23,7 @@ from bleak.exc import BleakError  # noqa: E402
 import bleak_retry_connector  # noqa: E402
 from bluetooth_data_tools import monotonic_time_coarse  # noqa: E402
 from conftest import ADDR  # noqa: E402
+import habluetooth  # noqa: E402
 from habluetooth import (  # noqa: E402
     Allocations,
     BaseHaRemoteScanner,
@@ -43,6 +46,9 @@ from custom_components.difluid_scale.const import (  # noqa: E402
 from custom_components.difluid_scale.diagnostics import (  # noqa: E402
     async_get_config_entry_diagnostics,
 )
+
+_REAL_START = coord_mod.DifluidCoordinator.async_start
+_REAL_CLEAR = coord_mod.DifluidCoordinator._clear_advertisement_history  # noqa: SLF001
 
 NEAR = "00:00:00:00:00:0A"
 FAR = "00:00:00:00:00:0B"
@@ -182,6 +188,7 @@ async def rig(hass: HomeAssistant, mock_bluetooth, lovelace, no_ble):
         patch.object(proxy, "now", clock.now),
         patch.object(proxy, "async_tick", clock.tick),
         patch.object(proxy, "_warned", False),
+        patch.object(proxy, "_warned_listen", False),
         patch.object(coord_mod, "monotonic_time_coarse", clock.now),
         patch.object(coord_mod, "SETUP_DELAY", 0),
         patch.object(coord_mod, "SETUP_COMMAND_GAP", 0),
@@ -343,7 +350,8 @@ async def test_an_old_entry_of_the_preferred_proxy_does_not_count(
     ("how", "reason"),
     [
         ("unregistered", proxy.REASON_NOT_AVAILABLE),
-        ("cannot_connect", proxy.REASON_NO_SLOT),
+        ("cannot_connect", proxy.REASON_CANNOT_CONNECT),
+        ("cannot_connect_full", proxy.REASON_NO_SLOT),
         ("no_slot", proxy.REASON_NO_SLOT),
     ],
 )
@@ -356,6 +364,8 @@ async def test_a_proxy_that_cannot_connect_is_not_waited_for(
     rig.far.hear()
     if how == "cannot_connect":
         rig.near.can = False
+    elif how == "cannot_connect_full":
+        rig.near.can, rig.near.free = False, 0
     elif how == "no_slot":
         rig.near.free = 0
     report = await rig.connect(coord)
@@ -366,7 +376,11 @@ async def test_a_proxy_that_cannot_connect_is_not_waited_for(
 
 @pytest.mark.parametrize(
     ("change", "reason"),
-    [("slot", proxy.REASON_NO_SLOT), ("gone", proxy.REASON_NOT_AVAILABLE)],
+    [
+        ("slot", proxy.REASON_NO_SLOT),
+        ("cannot_connect", proxy.REASON_CANNOT_CONNECT),
+        ("gone", proxy.REASON_NOT_AVAILABLE),
+    ],
 )
 async def test_proxy_lost_between_the_wait_and_the_connect(
     hass: HomeAssistant, rig, ha_client, change, reason
@@ -380,6 +394,8 @@ async def test_proxy_lost_between_the_wait_and_the_connect(
         result = await wait(*args)
         if change == "slot":
             rig.near.free = 0
+        elif change == "cannot_connect":
+            rig.near.can = False
         else:
             rig.near._previous_service_info.clear()  # noqa: SLF001
         return result
@@ -483,7 +499,193 @@ async def test_unload_or_stop_ends_the_wait(
     assert coord.last_connection is None
 
 
+# ------------------------------------------------- the end of the wait
+
+
+@pytest.mark.parametrize(("heard_after", "delay"), [(9.75, 0.3), (9.99, 0.0)])
+async def test_the_first_attempt_after_a_late_report_is_pinned(
+    hass: HomeAssistant, rig, ha_client, heard_after, delay
+) -> None:
+    """Heard just before, or exactly at, the end of the 10 seconds."""
+    coord = await rig.setup()
+    rig.far.hear()
+    start = rig.clock.now()
+
+    async def _late(_waited: float) -> None:
+        rig.far.hear()
+        if rig.clock.now() - start >= heard_after:
+            rig.near.hear()
+
+    rig.clock.hook = _late
+    establish = coord_mod.establish_connection
+
+    async def _slow_start(*args: Any, **kwargs: Any) -> Any:
+        rig.clock.offset += delay
+        return await establish(*args, **kwargs)
+
+    with patch.object(coord_mod, "establish_connection", _slow_start):
+        report = await rig.connect(coord)
+    assert Backend.attempts == [NEAR] and report.preferred_used
+    assert report.fallback_reason is None
+
+
+async def test_no_failure_is_blamed_on_a_proxy_that_was_not_tried(
+    hass: HomeAssistant, rig, ha_client
+) -> None:
+    coord = await rig.setup()
+    rig.near.hear()
+    with patch.object(
+        bluetooth, "async_ble_device_from_address", return_value=None
+    ):
+        report = await rig.connect(coord)
+    assert Backend.attempts == [] and not report.connected
+    assert report.fallback_reason is None
+
+
+async def test_no_reason_if_home_assistant_itself_takes_the_preferred_proxy(
+    hass: HomeAssistant, rig, ha_client
+) -> None:
+    coord = await rig.setup()
+    rig.near.rssi = -40
+    rig.near.hear(age=60)
+
+    async def _far_only(_waited: float) -> None:
+        rig.far.hear()
+
+    rig.far.hear()
+    rig.clock.hook = _far_only
+    report = await rig.connect(coord)
+    assert Backend.attempts == [NEAR] and report.preferred_used
+    assert report.fallback_reason is None
+    assert report.preferred_wait == pytest.approx(10.0, abs=0.3)
+
+
+# ---------------------------------------------- the wait and the bookkeeping
+
+
+async def test_the_advertisement_listener_ends_with_the_wait(
+    hass: HomeAssistant, rig, ha_client
+) -> None:
+    coord = await rig.setup()
+    reports: list[str] = []
+    listen = proxy._listen  # noqa: SLF001
+
+    def _listen(address: str, on_report: Callable[[Any], None]) -> Any:
+        def _count(info: Any) -> None:
+            reports.append(info.source)
+            on_report(info)
+
+        return listen(address, _count)
+
+    rig.far.hear()
+
+    async def _later(_waited: float) -> None:
+        rig.near.hear()
+
+    rig.clock.hook = _later
+    with patch.object(proxy, "_listen", _listen):
+        await rig.connect(coord)
+    assert NEAR in reports
+    seen = len(reports)
+    rig.near.hear()
+    rig.far.hear()
+    assert len(reports) == seen
+
+
+async def test_an_earlier_wake_does_not_shorten_the_wait(
+    hass: HomeAssistant, rig, ha_client
+) -> None:
+    coord = await rig.setup()
+
+    async def _far_only(_waited: float) -> None:
+        rig.far.hear()
+
+    rig.far.hear()
+    rig.clock.hook = _far_only
+    coord._wake.set()  # noqa: SLF001
+    report = await rig.connect(coord)
+    assert report.fallback_reason == proxy.REASON_NOT_HEARD
+    assert 40 <= rig.clock.ticks <= 42
+
+
+async def test_connecting_state_and_failure_counter_stay_correct(
+    hass: HomeAssistant, rig, ha_client
+) -> None:
+    coord = await rig.setup()
+    rig.near.hear()
+    rig.far.hear()
+    Backend.failures = {NEAR: 1}
+    seen: list[tuple[int, int, int]] = []
+    Backend.on_attempt = lambda: seen.append(
+        (
+            rig.near.connections_in_progress(),
+            rig.near.connection_failures(ADDR),
+            rig.far.connections_in_progress(),
+        )
+    )
+    await rig.connect(coord)
+    assert seen == [(1, 0, 0), (1, 1, 0)]
+    assert rig.near.connections_in_progress() == 0
+    assert rig.near.connection_failures(ADDR) == 0
+
+
+async def test_from_the_advertisement_callback_to_the_connection(
+    hass: HomeAssistant, rig, ha_client
+) -> None:
+    """The real start: the distant proxy reports first, the near one later;
+    then the same again after a power cycle of the scale."""
+    with (
+        patch.object(coord_mod.DifluidCoordinator, "async_start", _REAL_START),
+        patch.object(
+            coord_mod.DifluidCoordinator,
+            "_clear_advertisement_history",
+            _REAL_CLEAR,
+        ),
+    ):
+        coord = await rig.setup()
+        start = 0.0
+
+        async def _near_later(waited: float) -> None:
+            rig.far.hear()
+            if waited - start >= 3:
+                rig.near.hear()
+
+        rig.clock.hook = _near_later
+        rig.far.hear()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert Backend.attempts == [NEAR]
+        assert coord.last_connection.preferred_used
+
+        client = coord._client  # noqa: SLF001
+        client._backend.is_connected = False  # noqa: SLF001
+        coord._async_handle_disconnect(client)  # noqa: SLF001
+        rig.clock.offset += 60
+        start = rig.clock.offset
+        rig.clock.ticks = 0
+        rig.far.hear()
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert Backend.attempts == [NEAR, NEAR]
+    assert coord.last_connection.preferred_wait == pytest.approx(3.0, abs=0.3)
+    coord._stop_poll()  # noqa: SLF001
+
+
 # ------------------------------------------------------- missing internals
+
+
+async def test_the_integration_imports_without_the_advertisement_callback(
+    monkeypatch, caplog
+) -> None:
+    monkeypatch.delattr(habluetooth, "get_manager")
+    name = f"{proxy.__package__}._proxy_import_probe"
+    spec = importlib.util.spec_from_file_location(name, proxy.__file__)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, name, module)
+    spec.loader.exec_module(module)
+    assert module._listen(ADDR, lambda _i: None) is None  # noqa: SLF001
+    assert module._listen(ADDR, lambda _i: None) is None  # noqa: SLF001
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "get_manager" not in warnings[0].msg
 
 
 async def test_missing_internals_warn_once_and_leave_the_choice_to_ha(
@@ -538,7 +740,7 @@ async def test_scanner_helpers_without_internals(
         bluetooth, "async_scanner_devices_by_address", side_effect=AttributeError
     ):
         assert proxy.any_recently_heard(hass, ADDR) is False
-    with patch.object(proxy, "get_manager", side_effect=AttributeError):
+    with patch("habluetooth.get_manager", side_effect=AttributeError):
         assert proxy._listen(ADDR, lambda _i: None) is None  # noqa: SLF001
     assert proxy.used_scanner(object()) is None
 

@@ -85,7 +85,8 @@ Select **Settings → Devices & services → DiFluid Microbalance → Configure*
 With a preferred proxy, the integration does this each time the scale appears:
 
 - It waits until this proxy itself receives the scale, then connects through it, even if another one has a better signal. An attempt that fails is repeated through the same proxy.
-- 10 seconds after the start, it connects through any adapter or proxy. This also happens at once if the preferred proxy is offline or has no free connection slot.
+- 10 seconds after the start, it connects through any adapter or proxy. This also happens at once if the preferred proxy is offline, cannot connect or has no free connection slot. The first attempt after the preferred proxy received the scale always goes through it; the 10 seconds limit only the repeated attempts.
+- The log and the diagnostics name a reason only if another proxy was used or the connection failed. If Home Assistant chooses the preferred proxy itself after the 10 seconds, there is no reason, and the waiting time shows the delay.
 - A change of the setting applies from the next connection. It does not disconnect the scale.
 
 If a future Home Assistant version does not support this setting, Home Assistant chooses the proxy and the log contains one warning.

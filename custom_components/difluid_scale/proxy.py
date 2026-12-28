@@ -21,7 +21,6 @@ from typing import Any
 
 import bleak_retry_connector
 from bluetooth_data_tools import monotonic_time_coarse
-from habluetooth import get_manager
 
 from homeassistant.components import bluetooth
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
@@ -33,6 +32,7 @@ _LOGGER = logging.getLogger(__name__)
 # Why a connection was not (only) made through the preferred proxy.
 REASON_NOT_AVAILABLE = "proxy_not_available"
 REASON_NO_SLOT = "no_free_connection_slot"
+REASON_CANNOT_CONNECT = "proxy_cannot_connect"
 REASON_NOT_HEARD = "scale_not_heard_in_time"
 REASON_FAILED = "connect_through_proxy_failed"
 REASON_UNSUPPORTED = "not_supported_by_this_home_assistant"
@@ -42,6 +42,7 @@ _SELECT = "_async_get_best_available_backend_and_device"
 _BACKEND = "_async_get_backend_for_ble_device"
 
 _warned = False
+_warned_listen = False
 
 
 @dataclass
@@ -49,7 +50,8 @@ class Pin:
     """One connection setup through the preferred proxy."""
 
     source: str
-    # ``now()`` up to which every attempt goes through the proxy.
+    # ``now()`` up to which repeated attempts go through the proxy; the first
+    # one always does.
     until: float
     # The selection step was reached (False after a connect: not supported).
     consulted: bool = False
@@ -116,10 +118,13 @@ def _blocked(hass: HomeAssistant, source: str) -> str | None:
     scanner: Any = bluetooth.async_scanner_by_source(hass, source)
     if scanner is None or not scanner.connectable:
         return REASON_NOT_AVAILABLE
-    # A remote proxy says "no" when it is offline or has no free slot.
-    if scanner.connector is not None and not scanner.connector.can_connect():
+    if _slots_full(scanner):
         return REASON_NO_SLOT
-    return REASON_NO_SLOT if _slots_full(scanner) else None
+    # A remote proxy says "no" when it is offline or has no free slot; its
+    # allocations do not show a full proxy here.
+    if scanner.connector is not None and not scanner.connector.can_connect():
+        return REASON_CANNOT_CONNECT
+    return None
 
 
 @callback
@@ -155,12 +160,23 @@ def any_recently_heard(hass: HomeAssistant, address: str) -> bool:
 def _listen(address: str, on_report: Callable[[Any], None]) -> CALLBACK_TYPE | None:
     """Every report of the address by every scanner, also the ones Home
     Assistant discards. None if this habluetooth version has no such hook."""
+    global _warned_listen  # noqa: PLW0603
     try:
+        # Imported here: a missing name must not break the integration.
+        from habluetooth import get_manager  # noqa: PLC0415
+
         cancel: CALLBACK_TYPE = get_manager().async_register_advertisement_callback(
             on_report, address
         )
     except Exception as err:  # noqa: BLE001 - optional, timestamps remain
-        _LOGGER.debug("No per-scanner advertisement callback: %s", err)
+        if not _warned_listen:
+            _warned_listen = True
+            _LOGGER.warning(
+                "This version of Home Assistant does not report every "
+                "advertisement; the preferred Bluetooth proxy may be recognised "
+                "later or not at all (%s)",
+                err,
+            )
         return None
     return cancel
 
@@ -207,14 +223,13 @@ def _pinned_backend(client: Any, manager: Any, address: str, pin: Pin) -> Any:
     for device in manager.async_scanner_devices_by_address(address, True):
         if device.scanner.source != pin.source:
             continue
-        if not _slots_full(device.scanner) and (
-            backend := getattr(client, _BACKEND)(
-                manager, device.scanner, device.ble_device
-            )
-        ):
-            return backend
-        pin.reason = REASON_NO_SLOT
-        return None
+        if _slots_full(device.scanner):
+            pin.reason = REASON_NO_SLOT
+            return None
+        backend = getattr(client, _BACKEND)(manager, device.scanner, device.ble_device)
+        if not backend:
+            pin.reason = REASON_CANNOT_CONNECT
+        return backend or None
     pin.reason = REASON_NOT_AVAILABLE
     return None
 
@@ -224,13 +239,14 @@ def pinned_client_class(
     address: str,
     pin: Pin,
 ) -> type[bleak_retry_connector.BleakClientWithServiceCache]:
-    """``base`` with the path selection limited to the preferred proxy until
-    ``pin.until``. ``base`` must pass :func:`supports_pinning`."""
+    """``base`` with the path selection limited to the preferred proxy: for the
+    first attempt, and for repeated ones until ``pin.until``. ``base`` must pass
+    :func:`supports_pinning`."""
     original = getattr(base, _SELECT)
 
     def _select(client: Any, *args: Any, **kwargs: Any) -> Any:
-        pin.consulted = True
-        if now() < pin.until:
+        first, pin.consulted = not pin.consulted, True
+        if first or now() < pin.until:
             try:
                 backend = _pinned_backend(client, args[0], address, pin)
             except Exception as err:  # noqa: BLE001 - internals of a future version

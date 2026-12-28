@@ -139,6 +139,8 @@ class ConnectionSetup:
     pin: proxy.Pin | None = None
     # Seconds until the preferred proxy reported the scale.
     waited: float | None = None
+    # Seconds waited without such a report.
+    gave_up: float | None = None
     fallback: str | None = None
     # (name, source) of the scanner the connection uses.
     used: tuple[str, str] | None = None
@@ -419,6 +421,7 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
             setup.pin = proxy.Pin(setup.preferred, deadline)
             return True
         setup.fallback = reason
+        setup.gave_up = proxy.now() - setup.started
         if self._scale_in_range(setup):
             return True
         # Switched off while waiting: connecting now would only block.
@@ -433,15 +436,22 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
             return
         used = setup.used if connected else None
         preferred_used = used is not None and used[1] == setup.preferred
-        fallback = setup.fallback
-        if setup.pin is not None and not preferred_used:
-            fallback = setup.pin.reason or proxy.REASON_FAILED
+        fallback, waited = setup.fallback, setup.waited
+        if preferred_used:
+            # No fallback, even if the wait ran out and Home Assistant then
+            # picked this proxy itself; the time waited stays visible.
+            fallback = None
+            waited = setup.gave_up if waited is None else waited
+        elif setup.pin is not None:
+            fallback = setup.pin.reason or (
+                proxy.REASON_FAILED if setup.pin.attempted else None
+            )
         report = self.last_connection = ConnectionReport(
             connected=connected,
             proxy=used[0] if used else None,
             preferred_configured=setup.preferred is not None,
             preferred_used=preferred_used,
-            preferred_wait=None if setup.waited is None else round(setup.waited, 1),
+            preferred_wait=None if waited is None else round(waited, 1),
             total=round(proxy.now() - setup.started, 1),
             fallback_reason=fallback,
         )

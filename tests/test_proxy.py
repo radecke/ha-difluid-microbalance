@@ -50,22 +50,33 @@ from custom_components.difluid_scale.diagnostics import (  # noqa: E402
 _REAL_START = coord_mod.DifluidCoordinator.async_start
 _REAL_CLEAR = coord_mod.DifluidCoordinator._clear_advertisement_history  # noqa: SLF001
 
+# Not in the habluetooth of the minimum Home Assistant version.
+_HAS_REPORT_HOOK = hasattr(
+    habluetooth.BluetoothManager, "async_register_advertisement_callback"
+)
+needs_report_hook = pytest.mark.skipif(
+    not _HAS_REPORT_HOOK,
+    reason="this habluetooth has no per-scanner advertisement callback",
+)
+
 NEAR = "00:00:00:00:00:0A"
 FAR = "00:00:00:00:00:0B"
 
 
 class Clock:
-    """The advertisement clock; waiting advances it instead of sleeping."""
+    """The advertisement clock. It stands still unless a test moves it: waiting
+    advances it instead of sleeping."""
 
     def __init__(self) -> None:
         self.offset = 0.0
-        self.start = monotonic_time_coarse()
+        # A whole number: sums of ticks stay exact.
+        self.start = float(int(monotonic_time_coarse()))
         # Called after each tick with the seconds waited so far.
         self.hook: Callable[[float], Any] | None = None
         self.ticks = 0
 
     def now(self) -> float:
-        return monotonic_time_coarse() + self.offset
+        return self.start + self.offset
 
     async def tick(self, wake: asyncio.Event, seconds: float) -> None:
         self.ticks += 1
@@ -282,6 +293,36 @@ async def test_waits_for_a_preferred_proxy_that_reports_later(
     assert report.preferred_wait == pytest.approx(3.0, abs=0.3)
 
 
+async def test_timestamps_alone_are_enough_for_a_remote_proxy(
+    hass: HomeAssistant, rig, ha_client, caplog
+) -> None:
+    """Without the report hook (the minimum version has none): the weaker
+    proxy is recognised by its timestamps."""
+    coord = await rig.setup()
+    rig.far.hear()
+
+    async def _later(_waited: float) -> None:
+        if rig.clock.ticks == 4:
+            rig.near.hear()
+
+    rig.clock.hook = _later
+    with patch.object(proxy, "_listen", lambda *_a: None):
+        report = await rig.connect(coord)
+    assert Backend.attempts == [NEAR] and report.preferred_used
+    assert report.preferred_wait == pytest.approx(1.0)
+    info = bluetooth.async_last_service_info(hass, ADDR, connectable=True)
+    assert info is not None and info.source == FAR
+
+
+async def test_a_habluetooth_without_the_report_hook_is_no_warning(
+    hass: HomeAssistant, rig, caplog
+) -> None:
+    with patch("habluetooth.get_manager", return_value=object()):
+        assert proxy._listen(ADDR, lambda _i: None) is None  # noqa: SLF001
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+@needs_report_hook
 async def test_waits_for_a_report_that_home_assistant_discards(
     hass: HomeAssistant, rig, ha_client
 ) -> None:
@@ -475,6 +516,27 @@ async def test_scale_switched_off_while_waiting_is_not_connected(
     clear.assert_called_once()
 
 
+@pytest.mark.parametrize(("heard_at", "connects"), [(0.0, False), (0.25, True)])
+async def test_only_a_report_during_the_full_wait_shows_the_scale(
+    hass: HomeAssistant, rig, ha_client, heard_at, connects
+) -> None:
+    """The clock is coarse: a report from the start of the wait can be exactly
+    10 seconds old at its end."""
+    coord = await rig.setup()
+    rig.far.hear()
+
+    async def _later(waited: float) -> None:
+        if waited == heard_at:
+            rig.far.hear()
+
+    if heard_at:
+        rig.clock.hook = _later
+    report = await rig.connect(coord)
+    assert report.total == 10.0
+    assert report.connected is connects
+    assert Backend.attempts == ([FAR] if connects else [])
+
+
 @pytest.mark.parametrize("how", ["unload", "ha_stop"])
 async def test_unload_or_stop_ends_the_wait(
     hass: HomeAssistant, rig, ha_client, how
@@ -563,6 +625,7 @@ async def test_no_reason_if_home_assistant_itself_takes_the_preferred_proxy(
 # ---------------------------------------------- the wait and the bookkeeping
 
 
+@needs_report_hook
 async def test_the_advertisement_listener_ends_with_the_wait(
     hass: HomeAssistant, rig, ha_client
 ) -> None:
@@ -618,15 +681,16 @@ async def test_connecting_state_and_failure_counter_stay_correct(
     seen: list[tuple[int, int, int]] = []
     Backend.on_attempt = lambda: seen.append(
         (
-            rig.near.connections_in_progress(),
-            rig.near.connection_failures(ADDR),
-            rig.far.connections_in_progress(),
+            # The public names are newer than the minimum version.
+            rig.near._connections_in_progress(),  # noqa: SLF001
+            rig.near._connection_failures(ADDR),  # noqa: SLF001
+            rig.far._connections_in_progress(),  # noqa: SLF001
         )
     )
     await rig.connect(coord)
     assert seen == [(1, 0, 0), (1, 1, 0)]
-    assert rig.near.connections_in_progress() == 0
-    assert rig.near.connection_failures(ADDR) == 0
+    assert rig.near._connections_in_progress() == 0  # noqa: SLF001
+    assert rig.near._connection_failures(ADDR) == 0  # noqa: SLF001
 
 
 async def test_from_the_advertisement_callback_to_the_connection(

@@ -141,19 +141,37 @@ def _recently_heard(hass: HomeAssistant, source: str, address: str) -> bool:
 
 
 @callback
-def any_recently_heard(hass: HomeAssistant, address: str) -> bool:
-    """True if any connectable scanner reported the address recently."""
-    oldest = now() - ADVERTISEMENT_MAX_AGE
+def _newest_report(hass: HomeAssistant, address: str) -> float:
+    """The newest timestamp of any connectable scanner (0.0: none)."""
     try:
-        return any(
-            device.scanner.discovered_device_timestamps.get(address, 0.0) >= oldest
-            for device in bluetooth.async_scanner_devices_by_address(
-                hass, address, connectable=True
-            )
+        return max(
+            (
+                device.scanner.discovered_device_timestamps.get(address, 0.0)
+                for device in bluetooth.async_scanner_devices_by_address(
+                    hass, address, connectable=True
+                )
+            ),
+            default=0.0,
         )
     except Exception as err:  # noqa: BLE001 - internals of a future version
         warn_unsupported(err)
-        return False
+        return 0.0
+
+
+@callback
+def any_recently_heard(hass: HomeAssistant, address: str) -> bool:
+    """True if any connectable scanner reported the address recently."""
+    return _newest_report(hass, address) >= now() - ADVERTISEMENT_MAX_AGE
+
+
+@callback
+def any_heard_after(hass: HomeAssistant, address: str, after: float) -> bool:
+    """True if any connectable scanner reported the address after ``after``."""
+    info = bluetooth.async_last_service_info(hass, address, connectable=True)
+    # Local adapters keep no timestamps of their own.
+    if info is not None and info.time > after:
+        return True
+    return _newest_report(hass, address) > after
 
 
 @callback
@@ -165,9 +183,17 @@ def _listen(address: str, on_report: Callable[[Any], None]) -> CALLBACK_TYPE | N
         # Imported here: a missing name must not break the integration.
         from habluetooth import get_manager  # noqa: PLC0415
 
-        cancel: CALLBACK_TYPE = get_manager().async_register_advertisement_callback(
-            on_report, address
+        register = getattr(
+            get_manager(), "async_register_advertisement_callback", None
         )
+        if register is None:
+            # Older versions, among them the minimum one: remote proxies keep
+            # timestamps, a local adapter may be seen only in HA's history.
+            _LOGGER.debug(
+                "No per-scanner advertisement callback; using timestamps only"
+            )
+            return None
+        cancel: CALLBACK_TYPE = register(on_report, address)
     except Exception as err:  # noqa: BLE001 - optional, timestamps remain
         if not _warned_listen:
             _warned_listen = True

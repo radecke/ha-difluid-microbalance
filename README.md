@@ -87,6 +87,8 @@ The new setting applies from the next connection. It does not disconnect the sca
 
 The integration waits up to 10 seconds until the preferred proxy receives the scale. Then it connects through this proxy, even if a different proxy has a better signal. If the preferred proxy does not receive the scale, is offline or has no free connection, the integration uses a different proxy.
 
+With older Home Assistant versions, for example 2026.5.4, the integration possibly does not see that a local Bluetooth adapter receives the scale. Then it uses a different proxy after 10 seconds. This does not affect Bluetooth proxies.
+
 The diagnostics file shows the proxy of the last connection, the connection time and the reason for a different proxy.
 
 ## Entities

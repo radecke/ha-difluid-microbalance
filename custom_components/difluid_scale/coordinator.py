@@ -422,7 +422,14 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
             return True
         setup.fallback = reason
         setup.gave_up = proxy.now() - setup.started
-        if self._scale_in_range(setup):
+        if reason == proxy.REASON_NOT_HEARD:
+            # The whole wait has passed: only a report made during it shows that
+            # the scale is still on. One from the start can be exactly
+            # ADVERTISEMENT_MAX_AGE old here, which counts as recent elsewhere.
+            present = proxy.any_heard_after(self.hass, self.address, setup.started)
+        else:
+            present = self._scale_in_range(setup)
+        if present:
             return True
         # Switched off while waiting: connecting now would only block.
         self._report_connection(setup, connected=False)

@@ -11,6 +11,7 @@ A Home Assistant custom integration for the **DiFluid Microbalance** coffee scal
 
 - **Live scale:** the integration shows weight, flow rate, brew timer and battery. You can tare the scale and control its timer from Home Assistant. You can change the settings of the scale: weight unit, auto timer start and auto timer stop. An event entity reports the buttons on the scale.
 - **Scale interface for Coffee Assistant:** the integration sends each weight frame and the timer of the scale to [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant). Coffee Assistant is a separate integration (1.0.0 or newer). It can send the commands tare and stop timer to the scale. The **Tare** button of the station uses the tare command. Coffee Assistant uses these data for brew recording, auto-stop, pump profiles, beans and recipes. Without Coffee Assistant, the scale operates as before.
+- **Preferred Bluetooth proxy:** you can choose the adapter or proxy that connects to the scale.
 - **Diagnostics:** you can download a diagnostics file.
 
 Tested with model `DFT-S101`, firmware `V320` and `V326`.
@@ -75,6 +76,20 @@ When Home Assistant discovers the scale, the setup shows a confirmation form wit
 
 You can replace a scale and keep all data. Select **Settings → Devices & services → DiFluid Microbalance → Reconfigure**. This keeps the history, the settings and the entity IDs.
 
+### Preferred Bluetooth proxy
+
+If more than one adapter or proxy receives the scale, Home Assistant chooses one at the moment of the connection. This is not always the one next to the scale, and a connection through a distant one can fail several times.
+
+Select **Settings → Devices & services → DiFluid Microbalance → Configure** and choose a **Preferred Bluetooth proxy**. The list shows the adapters and proxies that can connect at that moment, and **Automatic** (the default: Home Assistant chooses).
+
+With a preferred proxy, the integration does this each time the scale appears:
+
+- It waits until this proxy itself receives the scale, then connects through it, even if another one has a better signal. An attempt that fails is repeated through the same proxy.
+- 10 seconds after the start, it connects through any adapter or proxy. This also happens at once if the preferred proxy is offline or has no free connection slot.
+- A change of the setting applies from the next connection. It does not disconnect the scale.
+
+If a future Home Assistant version does not support this setting, Home Assistant chooses the proxy and the log contains one warning.
+
 ## Entities
 
 The examples use a scale with the name "Microbalance", for example `sensor.microbalance_weight`.
@@ -89,7 +104,7 @@ The examples use a scale with the name "Microbalance", for example `sensor.micro
 
 The integration does not poll the scale for weight data. The scale pushes them (Bluetooth notifications).
 
-1. The integration connects when the scale advertises. If the scale is off, the integration waits. If a connection attempt fails while the scale is still in range, the integration tries again up to three times.
+1. The integration connects when the scale advertises. If the scale is off, the integration waits. If a connection attempt fails while the scale is still in range, the integration tries again up to three times. With a [preferred Bluetooth proxy](#preferred-bluetooth-proxy), it first waits for this proxy. Each connection setup writes one line to the log (level info): the proxy used, the time waited for the preferred proxy, the total time and, if it applies, why another proxy was used.
 2. After the connection, the integration asks the scale for its status and switches on the automatic data sending of the scale. Then the scale sends each weight frame by itself. The weight, flow rate and timer follow the weight frames, at most twice a second (see [Update rate of the entities](#update-rate-of-the-entities)). The device state and the battery level update with each status frame. The integration asks for a status frame after the connection, every 5 minutes and when you use a timer button.
 3. The integration reads the settings of the scale (auto timer start, auto timer stop, weight unit) once after each connection. The integration also reads the firmware version then. It reads the serial number and the model once each time Home Assistant loads the integration. It reads them again after a connection where the scale did not answer.
 4. While the scale is connected, the integration asks for the status every 5 minutes. The status contains the battery level and the charging state.
@@ -228,7 +243,8 @@ Coffee Assistant cannot use this scale any more.
   - the entry, the device info and the firmware,
   - the connection state and the settings of the scale,
   - the scale interface: contract version, capabilities and number of listeners,
-  - the state of the Coffee Assistant import.
+  - the state of the Coffee Assistant import,
+  - the last connection setup: the proxy used, the waiting time, the total time and the reason if the preferred proxy was not used.
 
   The file does not contain the Bluetooth address and the serial number.
 - **Debug log:** if the raw weight changes by 50 g or more between two readings, the integration writes a debug log entry. The entry contains the frame data and the last raw notifications. Use it to find broken frames. A cup that you put on the scale or lift from the scale also causes this entry.
@@ -249,6 +265,7 @@ Run `pytest` from the root of the repository. The CI runs the tests against the 
 - `tests/test_integration.py`: helpers (a fake scale that sends frames), setup, entities, unload and buttons.
 - `tests/test_provider.py`: the scale interface for Coffee Assistant (registration, one event per frame, timer state, connection, commands, unregistration).
 - `tests/test_coordinator.py`: error paths of the coordinator (advertisements, connection retries, errors and timeouts during the setup, stale disconnect callbacks, unload, status poll, device information, malformed notifications).
+- `tests/test_proxy.py`: the preferred Bluetooth proxy (waiting, connecting through it, fallbacks, options and the connection report), against the real Bluetooth manager with two fake proxies.
 - `tests/test_entities.py`: buttons, select, switches and sensor attributes (what an action writes to the scale and what the entity shows afterward).
 - `tests/test_config_flow.py`: Bluetooth discovery, the user step and reconfigure (abort reasons, selection lists, move of the registry entries).
 - `tests/test_docs.py`: the YAML examples of this README and the icons.

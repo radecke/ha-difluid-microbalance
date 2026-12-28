@@ -32,6 +32,25 @@
       "reconfigure_successful": "Re-configuration was successful"
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "preferred_proxy": "Preferred Bluetooth proxy"
+        },
+        "data_description": {
+          "preferred_proxy": "The adapter or proxy to connect through. The integration waits up to 10 seconds for it to receive the scale, then connects through any other one. With Automatic, Home Assistant chooses. A change applies from the next connection."
+        }
+      }
+    }
+  },
+  "selector": {
+    "preferred_proxy": {
+      "options": {
+        "automatic": "Automatic"
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "weight": {

@@ -10,12 +10,30 @@ from homeassistant.components.bluetooth import (
     BluetoothServiceInfoBleak,
     async_discovered_service_info,
 )
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
-from .const import DOMAIN, LOCAL_NAME_PREFIX, SERVICE_UUID
+from .const import (
+    CONF_PREFERRED_PROXY,
+    DOMAIN,
+    LOCAL_NAME_PREFIX,
+    PREFERRED_PROXY_AUTOMATIC,
+    SERVICE_UUID,
+)
+from .proxy import connectable_scanners
 
 
 def _is_supported(info: BluetoothServiceInfoBleak) -> bool:
@@ -41,8 +59,15 @@ class DifluidConfigFlow(ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
     # 1.6 (1.0.0b10): the brew features moved to Coffee Assistant (see
-    # ``async_migrate_entry``); the entry has no options any more.
+    # ``async_migrate_entry``). Options: ``preferred_proxy``; old brew options
+    # may still wait there for the import into Coffee Assistant.
     MINOR_VERSION = 6
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> DifluidOptionsFlow:
+        """The options: the preferred Bluetooth proxy."""
+        return DifluidOptionsFlow()
 
     def __init__(self) -> None:
         """Initialize the flow."""
@@ -148,6 +173,58 @@ class DifluidConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_ADDRESS, default=old if old in found else vol.UNDEFINED
                     ): vol.In(
                         {addr: f"{name} ({addr})" for addr, name in found.items()}
+                    )
+                }
+            ),
+        )
+
+
+class DifluidOptionsFlow(OptionsFlow):
+    """Choose the Bluetooth proxy to connect through.
+
+    No reload: the coordinator reads the option at each connection setup, so a
+    change keeps an existing connection."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The one options step."""
+        if user_input is not None:
+            # Keep every other option (old brew data waiting for the import).
+            options = dict(self.config_entry.options)
+            choice: str = user_input[CONF_PREFERRED_PROXY]
+            if choice == PREFERRED_PROXY_AUTOMATIC:
+                options.pop(CONF_PREFERRED_PROXY, None)
+            else:
+                options[CONF_PREFERRED_PROXY] = choice
+            return self.async_create_entry(data=options)
+
+        current: str = self.config_entry.options.get(
+            CONF_PREFERRED_PROXY, PREFERRED_PROXY_AUTOMATIC
+        )
+        scanners = connectable_scanners(self.hass)
+        choices = [
+            SelectOptionDict(value=PREFERRED_PROXY_AUTOMATIC, label="Automatic"),
+            *(
+                SelectOptionDict(value=source, label=name)
+                for source, name in sorted(scanners.items(), key=lambda s: s[1])
+            ),
+        ]
+        if current != PREFERRED_PROXY_AUTOMATIC and current not in scanners:
+            # A stored proxy that is offline now stays selectable.
+            choices.append(
+                SelectOptionDict(value=current, label=f"{current} (not available)")
+            )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=_form_schema(
+                {
+                    vol.Required(CONF_PREFERRED_PROXY, default=current): SelectSelector(
+                        SelectSelectorConfig(
+                            options=choices,
+                            mode=SelectSelectorMode.DROPDOWN,
+                            translation_key=CONF_PREFERRED_PROXY,
+                        )
                     )
                 }
             ),

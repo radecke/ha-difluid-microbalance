@@ -28,12 +28,15 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
+from . import proxy
 from .const import (
     ADVERTISEMENT_MAX_AGE,
     CHAR_UUID,
+    CONF_PREFERRED_PROXY,
     CONNECT_RETRIES,
     CONNECT_RETRY_DELAY,
     DOMAIN,
+    PREFERRED_PROXY_WAIT,
     SETUP_COMMAND_GAP,
     SETUP_DELAY,
     STATUS_POLL_INTERVAL,
@@ -126,6 +129,34 @@ class DifluidData:
     settings: dict[int, int] = field(default_factory=dict)
 
 
+@dataclass
+class ConnectionSetup:
+    """One connection setup (all attempts), for the log and diagnostics."""
+
+    started: float
+    # Source of the preferred proxy (None: Home Assistant chooses).
+    preferred: str | None = None
+    pin: proxy.Pin | None = None
+    # Seconds until the preferred proxy reported the scale.
+    waited: float | None = None
+    fallback: str | None = None
+    # (name, source) of the scanner the connection uses.
+    used: tuple[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class ConnectionReport:
+    """How the last connection setup went."""
+
+    connected: bool
+    proxy: str | None
+    preferred_configured: bool
+    preferred_used: bool
+    preferred_wait: float | None
+    total: float
+    fallback_reason: str | None
+
+
 class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
     """Owns the GATT connection and pushes decoded frames to entities.
 
@@ -162,6 +193,11 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         self._info_waiters: dict[str, asyncio.Future[str]] = {}
         self.device_info: dict[str, str] = {}
         self._connecting = False
+        # Wakes the wait for the preferred proxy (report heard, shutdown).
+        self._wake = asyncio.Event()
+        self.last_connection: ConnectionReport | None = None
+        # The connection setup in progress.
+        self._setup: ConnectionSetup | None = None
         # Scale-provider object (contract 1.0): frames, timer state, commands.
         self.provider = DifluidScaleProvider(self)
         # HA device id the provider is registered under (None: not registered).
@@ -244,6 +280,7 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         if self._unloading:
             return  # also registered via async_on_unload
         self._unloading = True
+        self._wake.set()
         self._stop_poll()
         client, self._client = self._client, None
         if client is not None and client.is_connected:
@@ -316,10 +353,17 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
         error 133 during setup) is not reliably followed by another
         advertisement callback before the scale powers itself off."""
         try:
+            setup = self._setup = ConnectionSetup(
+                started=proxy.now(),
+                preferred=self.config_entry.options.get(CONF_PREFERRED_PROXY),
+            )
+            if setup.preferred and not await self._async_await_proxy(setup):
+                return
             for attempt in range(1 + CONNECT_RETRIES):
                 if await self._async_connect():
+                    self._report_connection(setup, connected=True)
                     return
-                if self._unloading or not self._advertisement_fresh():
+                if self._unloading or not self._scale_in_range(setup):
                     break
                 if attempt < CONNECT_RETRIES:
                     _LOGGER.debug(
@@ -333,9 +377,84 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
             # Not connected: let the next advertisement trigger a new attempt.
             _LOGGER.debug("%s: not connected, waiting for advertisement", self.address)
             if not self._unloading:
+                self._report_connection(setup, connected=False)
                 self._clear_advertisement_history()
         finally:
+            self._setup = None
             self._connecting = False
+
+    @callback
+    def _scale_in_range(self, setup: ConnectionSetup) -> bool:
+        """The scale still advertises. With a preferred proxy, Home
+        Assistant's history can lag behind a weaker scanner, so every
+        scanner's own timestamp counts too."""
+        if self._advertisement_fresh():
+            return True
+        return bool(setup.preferred) and proxy.any_recently_heard(
+            self.hass, self.address
+        )
+
+    async def _async_await_proxy(self, setup: ConnectionSetup) -> bool:
+        """Wait for the preferred proxy. False: give up this setup (unload,
+        or the scale is gone); True: connect (pinned or through any path)."""
+        assert setup.preferred is not None
+        if not proxy.supports_pinning(proxy.client_class()):
+            proxy.warn_unsupported("client class without path selection")
+            setup.fallback = proxy.REASON_UNSUPPORTED
+            return True
+        deadline = setup.started + PREFERRED_PROXY_WAIT
+        self._wake.clear()
+        reason = await proxy.async_wait_for_proxy(
+            self.hass,
+            setup.preferred,
+            self.address,
+            deadline,
+            self._wake,
+            lambda: self._unloading,
+        )
+        if self._unloading:
+            return False
+        if reason is None:
+            setup.waited = proxy.now() - setup.started
+            setup.pin = proxy.Pin(setup.preferred, deadline)
+            return True
+        setup.fallback = reason
+        if self._scale_in_range(setup):
+            return True
+        # Switched off while waiting: connecting now would only block.
+        self._report_connection(setup, connected=False)
+        self._clear_advertisement_history()
+        return False
+
+    @callback
+    def _report_connection(self, setup: ConnectionSetup, *, connected: bool) -> None:
+        """One INFO line per connection setup; kept for diagnostics."""
+        if self._unloading or (connected and self._client is None):
+            return
+        used = setup.used if connected else None
+        preferred_used = used is not None and used[1] == setup.preferred
+        fallback = setup.fallback
+        if setup.pin is not None and not preferred_used:
+            fallback = setup.pin.reason or proxy.REASON_FAILED
+        report = self.last_connection = ConnectionReport(
+            connected=connected,
+            proxy=used[0] if used else None,
+            preferred_configured=setup.preferred is not None,
+            preferred_used=preferred_used,
+            preferred_wait=None if setup.waited is None else round(setup.waited, 1),
+            total=round(proxy.now() - setup.started, 1),
+            fallback_reason=fallback,
+        )
+        _LOGGER.info(
+            "%s: %s, proxy: %s, waited for the preferred proxy: %s, "
+            "total: %.1f s, fallback: %s",
+            self.config_entry.title,
+            "connected" if connected else "not connected",
+            report.proxy or "unknown",
+            "-" if report.preferred_wait is None else f"{report.preferred_wait} s",
+            report.total,
+            report.fallback_reason or "-",
+        )
 
     async def _async_connect(self) -> bool:
         """Establish the connection and enable auto-send.
@@ -352,9 +471,16 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
             if ble_device is None:
                 _LOGGER.debug("%s: no connectable BLE device", self.address)
                 return False
+            setup = self._setup
+            pin = setup.pin if setup is not None else None
+            client_class = BleakClientWithServiceCache
+            if pin is not None:
+                client_class = proxy.pinned_client_class(
+                    proxy.client_class(), self.address, pin
+                )
             try:
                 client = await establish_connection(
-                    BleakClientWithServiceCache,
+                    client_class,
                     ble_device,
                     ble_device.name or self.address,
                     disconnected_callback=self._on_disconnected,
@@ -375,6 +501,12 @@ class DifluidCoordinator(DataUpdateCoordinator[DifluidData]):
                 # keep the link or start polling.
                 await self._async_drop_client(client)
                 return True
+
+            if setup is not None:
+                setup.used = proxy.used_scanner(client)
+                if pin is not None and not pin.consulted:
+                    proxy.warn_unsupported("path selection was not used")
+                    pin.reason = proxy.REASON_UNSUPPORTED
 
             self._client = client
             self._buffer.clear()

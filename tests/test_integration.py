@@ -155,7 +155,7 @@ async def test_setup_creates_exactly_the_scale_entities(
     hass: HomeAssistant, entry, no_ble, lovelace, clock
 ) -> None:
     """No brew entity (sensor, number, select, switch, button, event) any more;
-    the entry is at 1.6 and has no services or options flow."""
+    the entry is at 1.6 and has no services."""
     await _setup(hass, entry)
     registry = er.async_get(hass)
     ours = {
@@ -169,13 +169,6 @@ async def test_setup_creates_exactly_the_scale_entities(
     assert not hass.services.async_services_for_domain(DOMAIN)
     assert _state(hass, "sensor.microbalance_weight") == "unavailable"
     assert _state(hass, "binary_sensor.microbalance_connected") == "off"
-
-
-async def test_options_flow_is_gone(
-    hass: HomeAssistant, entry, no_ble, lovelace, clock
-) -> None:
-    await _setup(hass, entry)
-    assert not entry.supports_options
 
 
 async def test_unload_and_reload(
@@ -324,5 +317,6 @@ def test_strings_and_translations_have_the_same_keys() -> None:
     assert "{name}" in issue["title"] and "{name}" in issue["description"]
     # Nothing of the brew features is left in the strings.
     text = (base / "strings.json").read_text()
-    assert '"services"' not in text and '"options"' not in text
+    assert '"services"' not in text
+    assert set(strings_json["options"]["step"]["init"]["data"]) == {"preferred_proxy"}
     assert "exceptions" in text and "target_yield" not in text

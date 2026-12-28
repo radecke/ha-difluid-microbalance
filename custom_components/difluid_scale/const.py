@@ -28,6 +28,15 @@ ADVERTISEMENT_MAX_AGE: Final = 10  # seconds
 CONNECT_RETRIES: Final = 3
 CONNECT_RETRY_DELAY: Final = 1  # seconds
 
+# Option: the source address of the scanner to connect through (absent:
+# Home Assistant chooses). "automatic" is the form value for "absent".
+CONF_PREFERRED_PROXY: Final = "preferred_proxy"
+PREFERRED_PROXY_AUTOMATIC: Final = "automatic"
+# From the start of a connection setup: how long to wait for the preferred
+# proxy to report the scale, and how long attempts stay on it.
+PREFERRED_PROXY_WAIT: Final = 10.0  # seconds
+PREFERRED_PROXY_CHECK_INTERVAL: Final = 0.25  # seconds
+
 # Pause after the link is up before subscribing, and between the setup writes.
 # Right after power-on the scale sometimes refuses the notification subscription
 # ("Insufficient authorization") and drops the link ~8 s later; a second attempt

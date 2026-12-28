@@ -32,6 +32,25 @@
       "reconfigure_successful": "Die Neukonfiguration war erfolgreich"
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "preferred_proxy": "Bevorzugter Bluetooth-Proxy"
+        },
+        "data_description": {
+          "preferred_proxy": "Der Adapter oder Proxy, über den verbunden wird. Die Integration wartet bis zu 10 Sekunden, bis er die Waage empfängt, und verbindet sonst über einen anderen. Bei „Automatisch“ wählt Home Assistant. Eine Änderung gilt ab der nächsten Verbindung."
+        }
+      }
+    }
+  },
+  "selector": {
+    "preferred_proxy": {
+      "options": {
+        "automatic": "Automatisch"
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "weight": {

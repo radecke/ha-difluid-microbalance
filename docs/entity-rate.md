@@ -25,12 +25,12 @@ The values are not changed. Only the number of state writes is smaller. Statisti
 
 ## Automations
 
-A value that the scale showed only briefly can stay as the state for up to 0.5 s. With a shorter `for:`, an automation on a weight window (`numeric_state`) can trigger on such a value. Use a `for:` of at least 0.5 s. If you need every frame, use the provider interface.
+A value that the scale showed only briefly can stay as the state for up to 0.5 s. With a shorter `for:`, an automation on a weight window (`numeric_state`) can trigger on such a value. Use a `for:` of at least 0.5 s.
 
 If you need every frame, use the scale interface (next section).
 
 ## Every frame
 
-The scale interface (provider interface) gets every weight frame. It is not limited and it runs before the entities are written. Use it if you need every frame, for example to record a brew. [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant) uses it. The [scale interface documentation](https://github.com/radecke/ha-coffee-assistant/blob/main/docs/scale_provider.md) describes it.
+The scale interface gets every weight frame. It is not limited and it runs before the entities are written. Use it, for example, to record a brew. [Coffee Assistant](https://github.com/radecke/ha-coffee-assistant) uses it. The [scale interface documentation](https://github.com/radecke/ha-coffee-assistant/blob/main/docs/scale_provider.md) describes it.
 
 The sensors are not the source for a brew recording. Use the scale interface for this.

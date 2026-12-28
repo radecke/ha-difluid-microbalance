@@ -78,18 +78,16 @@ You can replace a scale and keep all data. Select **Settings → Devices & servi
 
 ### Preferred Bluetooth proxy
 
-If more than one adapter or proxy receives the scale, Home Assistant chooses one at the moment of the connection. This is not always the one next to the scale, and a connection through a distant one can fail several times.
+If more than one adapter or proxy receives the scale, Home Assistant selects one. This is not always the nearest one, and a connection through a distant proxy can be slow or fail.
 
-Select **Settings → Devices & services → DiFluid Microbalance → Configure** and choose a **Preferred Bluetooth proxy**. The list shows the adapters and proxies that can connect at that moment, and **Automatic** (the default: Home Assistant chooses).
+1. Select **Settings → Devices & services → DiFluid Microbalance → Configure**.
+2. Select the **Preferred Bluetooth proxy**. With **Automatic** (the default), Home Assistant selects the proxy.
 
-With a preferred proxy, the integration does this each time the scale appears:
+The new setting applies from the next connection. It does not disconnect the scale.
 
-- It waits until this proxy itself receives the scale, then connects through it, even if another one has a better signal. An attempt that fails is repeated through the same proxy.
-- 10 seconds after the start, it connects through any adapter or proxy. This also happens at once if the preferred proxy is offline, cannot connect or has no free connection slot. The first attempt after the preferred proxy received the scale always goes through it; the 10 seconds limit only the repeated attempts.
-- The log and the diagnostics name a reason only if another proxy was used or the connection failed. If Home Assistant chooses the preferred proxy itself after the 10 seconds, there is no reason, and the waiting time shows the delay.
-- A change of the setting applies from the next connection. It does not disconnect the scale.
+The integration waits up to 10 seconds until the preferred proxy receives the scale. Then it connects through this proxy, even if a different proxy has a better signal. If the preferred proxy does not receive the scale, is offline or has no free connection, the integration uses a different proxy.
 
-If a future Home Assistant version does not support this setting, Home Assistant chooses the proxy and the log contains one warning.
+The diagnostics file shows the proxy of the last connection, the connection time and the reason for a different proxy.
 
 ## Entities
 
